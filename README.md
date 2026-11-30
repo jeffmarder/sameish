@@ -24,29 +24,45 @@ No central server. No background daemon. No mandatory Git repository. No configu
 
 ## Retrospective configuration management
 
-Traditional configuration management expects you to declare your desired state before making changes. Dotfile managers like Stow and chezmoi are more flexible, but still require you to keep track of your customizations.
+Sameish is for people who **don't want to manage their machines deliberately**.
+Frankly, it's for the laziest Linux users imaginable.
+Changing your terminal font size shouldn't require a change management process.
 
-If you're anything like me, you'll get around to organizing all that stuff later. Except later never arrives.
+Traditional configuration management asks you to declare your intentions before
+making changes and maintain those declarations as your needs evolve. Sameish
+takes the opposite approach: **retrospective configuration management**.
 
-Sameish reverses the workflow.
+- **Traditional:** Declare → Apply → Use → Maintain
+- **Retrospective:** Use → Discover → Review → Reconcile
 
-**Traditional configuration management:**
+You don't have to commit every change to a dotfiles repo, run everything through
+`chezmoi`, or rebuild from a Nix flake. Install software, tweak preferences,
+experiment, and forget what you changed. When the drift starts to bug you,
+Sameish discovers the differences and lets you get them back under control
+in one sitting.
 
-Declare → Apply → Use → Maintain
+Drift isn't necessarily a mistake. It might be an improvement you haven't
+propagated yet, or a difference you actually want to preserve. Rather than
+enforcing a predetermined state, Sameish lets you discover and reconcile your
+preferences retrospectively.
 
-**Retrospective configuration management:**
+Dotfile managers also stop at dotfiles. Sameish looks at what you actually
+installed and enabled too. It works **across distributions**, so an Arch laptop
+and a Fedora desktop can be reconciled, and it knows that `fd` on one is
+`fd-find` on the other.
 
-Use → Discover → Review → Reconcile
+**It isn't for everyone.** If you want exact, reproducible, declared state on
+every machine, you'll be happier with tools built for that discipline: a Git
+repo with GNU Stow, [chezmoi](https://www.chezmoi.io/), Ansible, or
+[Nix](https://nixos.org/)/Home Manager.
 
-Install software normally. Edit configuration files normally. Experiment freely. When you're ready, Sameish discovers the differences and helps you reconcile them.
+Sameish is deliberately *same-ish*. It doesn't promise identical machines,
+and it never treats either machine as the authority. It remembers your
+decisions, respects intentional differences, and doesn't ask you to change
+the way you use Linux.
 
-Drift isn't necessarily a mistake. It might be an improvement you haven't propagated yet. And sometimes a difference is intentional.
-
-Your laptop and desktop don't need identical packages, identical configurations, or even identical operating systems.
-
-They just need to feel like *your computers*.
-
-The goal isn't perfect reproducibility. It's practical consistency without the discipline of maintaining it manually.
+Configuration management should be something you do when you need it,
+not something you have to think about every time you change a setting.
 
 Keep your machines same-ish.
 
