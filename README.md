@@ -1,41 +1,56 @@
-# sameish
+# Sameish
 
-**Keep your Linux machines the same-ish, without the discipline.**
+**All the benefits of being organized, without having to be organized.**
 
-> Can't be bothered to put your dotfiles in a git repo? Neither can we.
-> Use your machines however you like, and make them the same-ish later.
+You've installed packages, tweaked application settings, edited files in `/etc`, and customized your desktop. Now you want to set up another machine the same way — or bring two existing machines back into sync. Good luck remembering everything you've changed.
 
-You have a laptop and a desktop (or three machines). You install things, tweak settings
-and enable services wherever you happen to be working. Over weeks they drift apart. That's
-fine, and it's normal. Then one day you want them back in line, so you open Sameish and:
+Sameish does the remembering for you.
 
-- **see** how the machines drifted: packages, config files, settings, services;
-- **drill into** any difference, down to the individual key in a KDE config file;
-- **cherry-pick** what should be the same and which machine has the version you want;
-- **leave alone** what should stay different;
-- **apply** it, with a preview first and backups of anything it overwrites.
+```bash
+sameish ui
+```
 
-Then you go back to using your machines normally.
+Compare your Linux machines over SSH, even if they're running different distributions.
+
+- Discover packages installed on one machine but not the other.
+- Automatically identify equivalent packages across distributions.
+- Compare application configurations and cherry-pick individual settings.
+- Synchronize changes in either direction.
+- Keep intentional differences and stop being asked about them.
+
+Neither machine is the source of truth. You decide what to share and what to keep local.
+
+No central server. No background daemon. No mandatory Git repository. No configuration management homework.
+
+## Retrospective configuration management
+
+Traditional configuration management expects you to declare your desired state before making changes. Dotfile managers like Stow and chezmoi are more flexible, but still require you to keep track of your customizations.
+
+If you're anything like me, you'll get around to organizing all that stuff later. Except later never arrives.
+
+Sameish reverses the workflow.
+
+**Traditional configuration management:**
+
+Declare → Apply → Use → Maintain
+
+**Retrospective configuration management:**
+
+Use → Discover → Review → Reconcile
+
+Install software normally. Edit configuration files normally. Experiment freely. When you're ready, Sameish discovers the differences and helps you reconcile them.
+
+Drift isn't necessarily a mistake. It might be an improvement you haven't propagated yet. And sometimes a difference is intentional.
+
+Your laptop and desktop don't need identical packages, identical configurations, or even identical operating systems.
+
+They just need to feel like *your computers*.
+
+The goal isn't perfect reproducibility. It's practical consistency without the discipline of maintaining it manually.
+
+Keep your machines same-ish.
 
 ![Sameish showing what drifted between a laptop and a desktop](docs/screenshots/overview.png)
-
-## Who it's for, and who it isn't
-
-Sameish is for people who **don't want to manage their machines deliberately**. Frankly,
-it's for the laziest Linux users imaginable, and we say that with love. You don't have to
-commit every change to a dotfiles repo, run everything through `chezmoi`, or rebuild from
-a Nix flake. You just use your computers, and when the drift starts to bug
-you, you get it back under control in one sitting.
-
-Dotfile managers also stop at dotfiles. Sameish looks at what you actually installed and
-enabled too. It works **across distributions**, so an Arch laptop and a Fedora desktop can
-be reconciled, and it knows that `fd` on one is `fd-find` on the other.
-
-**It isn't for everyone.** If you want exact, reproducible, declared state on every
-machine, you'll be happier with tools built for that discipline: a git repo with GNU Stow,
-[chezmoi](https://www.chezmoi.io/), Ansible, or [Nix](https://nixos.org/)/Home Manager.
-Sameish is deliberately *same-ish*. It doesn't promise identical machines, and it never
-treats either machine as the authority.
 
 ## What it looks like
 
