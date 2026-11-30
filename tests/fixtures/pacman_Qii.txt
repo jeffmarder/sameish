@@ -1,0 +1,175 @@
+Name            : base
+Version         : 3-2
+Description     : Minimal package set to define a basic Arch Linux installation
+Architecture    : any
+URL             : https://www.archlinux.org
+Licenses        : GPL-3.0-or-later
+Groups          : None
+Provides        : None
+Depends On      : filesystem  glibc  pacman  sudo
+Optional Deps   : None
+Required By     : None
+Optional For    : None
+Conflicts With  : None
+Replaces        : None
+Installed Size  : 0.00 B
+Packager        : Fixture Packager <fixture@example.invalid>
+Build Date      : Sat 01 Jan 2000 00:00:00 AM UTC
+Install Date    : Sat 01 Jan 2000 00:00:00 AM UTC
+Install Reason  : Explicitly installed
+Install Script  : No
+Validated By    : Signature
+Backup Files    : (none)
+Extended Data   : pkgtype=pkg
+
+Name            : filesystem
+Version         : 2025.10.12-1
+Description     : Base Arch Linux files
+Architecture    : x86_64
+URL             : https://archlinux.org
+Licenses        : GPL-3.0-or-later
+Groups          : None
+Provides        : None
+Depends On      : iana-etc
+Optional Deps   : None
+Required By     : base  glibc
+Optional For    : None
+Conflicts With  : None
+Replaces        : None
+Installed Size  : 22.30 KiB
+Packager        : Fixture Packager <fixture@example.invalid>
+Build Date      : Sat 01 Jan 2000 00:00:00 AM UTC
+Install Date    : Sat 01 Jan 2000 00:00:00 AM UTC
+Install Reason  : Installed as a dependency for another package
+Install Script  : Yes
+Validated By    : Signature
+Backup Files    : /etc/crypttab [unreadable]
+                  /etc/fstab [modified]
+                  /etc/group [modified]
+                  /etc/hosts [unmodified]
+Extended Data   : pkgtype=pkg
+
+Name            : glibc
+Version         : 2.42+r17-1
+Description     : GNU C Library
+Architecture    : x86_64
+URL             : https://www.gnu.org/software/libc
+Licenses        : GPL-2.0-or-later  LGPL-2.1-or-later
+Groups          : None
+Provides        : None
+Depends On      : filesystem
+Optional Deps   : gd: for memusagestat
+                  perl: for mtrace
+Required By     : base
+Optional For    : None
+Conflicts With  : None
+Replaces        : None
+Installed Size  : 47.20 MiB
+Packager        : Fixture Packager <fixture@example.invalid>
+Build Date      : Sat 01 Jan 2000 00:00:00 AM UTC
+Install Date    : Sat 01 Jan 2000 00:00:00 AM UTC
+Install Reason  : Installed as a dependency for another package
+Install Script  : Yes
+Validated By    : Signature
+Backup Files    : (none)
+Extended Data   : pkgtype=pkg
+
+Name            : libfoo-git
+Version         : r42.abcdef-1
+Description     : Example foreign library: built from git
+Architecture    : x86_64
+URL             : None
+Licenses        : MIT
+Groups          : None
+Provides        : libfoo
+Depends On      : glibc
+Optional Deps   : None
+Required By     : yay-bin
+Optional For    : None
+Conflicts With  : None
+Replaces        : None
+Installed Size  : 1.00 KiB
+Packager        : Unknown Packager
+Build Date      : Sat 01 Jan 2000 00:00:00 AM UTC
+Install Date    : Sat 01 Jan 2000 00:00:00 AM UTC
+Install Reason  : Installed as a dependency for another package
+Install Script  : No
+Validated By    : None
+Backup Files    : (none)
+Extended Data   : pkgtype=pkg
+
+Name            : pacman
+Version         : 7.1.0.r9.g54d9411-1
+Description     : A library-based package manager with dependency support
+Architecture    : x86_64
+URL             : https://www.archlinux.org/pacman/
+Licenses        : GPL-2.0-or-later
+Groups          : base-devel
+Provides        : libalpm.so=16-64
+Depends On      : bash  glibc
+Optional Deps   : perl-locale-gettext: translation support in makepkg-template
+                  pacman-contrib: various helper scripts [installed]
+Required By     : base
+Optional For    : None
+Conflicts With  : None
+Replaces        : None
+Installed Size  : 4.90 MiB
+Packager        : Fixture Packager <fixture@example.invalid>
+Build Date      : Sat 01 Jan 2000 00:00:00 AM UTC
+Install Date    : Sat 01 Jan 2000 00:00:00 AM UTC
+Install Reason  : Explicitly installed
+Install Script  : No
+Validated By    : Signature
+Backup Files    : /etc/pacman.conf [modified]
+                  /etc/makepkg.conf [unmodified]
+Extended Data   : pkgtype=pkg
+
+Name            : sudo
+Version         : 1.9.17.p2-1
+Description     : Give certain users the ability to run some commands as root
+Architecture    : x86_64
+URL             : https://www.sudo.ws/sudo/
+Licenses        : ISC
+Groups          : None
+Provides        : None
+Depends On      : glibc
+Optional Deps   : None
+Required By     : base
+Optional For    : None
+Conflicts With  : None
+Replaces        : None
+Installed Size  : 8.00 MiB
+Packager        : Fixture Packager <fixture@example.invalid>
+Build Date      : Sat 01 Jan 2000 00:00:00 AM UTC
+Install Date    : Sat 01 Jan 2000 00:00:00 AM UTC
+Install Reason  : Explicitly installed
+Install Script  : No
+Validated By    : Signature
+Backup Files    : /etc/sudo.conf [missing]
+                  /etc/sudoers [unreadable]
+Extended Data   : pkgtype=pkg
+
+Name            : yay-bin
+Version         : 12.5.0-1
+Description     : Yet another yogurt: example AUR helper
+Architecture    : x86_64
+URL             : https://example.invalid/yay
+Licenses        : GPL-3.0-or-later
+Groups          : None
+Provides        : yay
+Depends On      : pacman  libfoo-git
+Optional Deps   : None
+Required By     : None
+Optional For    : None
+Conflicts With  : None
+Replaces        : None
+Installed Size  : 9.00 MiB
+Packager        : Unknown Packager
+Build Date      : Sat 01 Jan 2000 00:00:00 AM UTC
+Install Date    : Sat 01 Jan 2000 00:00:00 AM UTC
+Install Reason  : Explicitly installed
+Install Script  : No
+Validated By    : None
+Backup Files    : (none)
+Extended Data   : pkgtype=pkg
+

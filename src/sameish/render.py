@@ -1,0 +1,189 @@
+"""Human-readable rendering of an inventory."""
+
+from __future__ import annotations
+
+import shutil
+import textwrap
+
+from .model import Classification, Inventory, Resource
+
+C = Classification
+
+HIDDEN = (C.BASELINE, C.MACHINE, C.GENERATED, C.SENSITIVE)
+HIDDEN_LABELS = {
+    C.BASELINE: "from installation",
+    C.MACHINE: "machine-specific",
+    C.GENERATED: "generated",
+    C.SENSITIVE: "sensitive",
+}
+
+
+def _size(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{int(n)} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return str(n)
+
+
+def _date(r: Resource) -> str:
+    value = r.attrs.get("modified")
+    return f", modified {value[:10]}" if value else ""
+
+
+def _describe(r: Resource) -> str:
+    if r.kind == "config-dir":
+        if r.status == "not-walked":
+            return "directory, contents not inspected"
+        files = r.attrs.get("files", 0)
+        more = "+" if r.attrs.get("partial") else ""
+        return f"directory, {files}{more} file{'s' if files != 1 else ''}{_date(r)}"
+    if r.kind == "service-link":
+        where = r.attrs.get("wanted_by")
+        scope = " (user)" if r.attrs.get("unit_scope") == "user" else ""
+        what = f"enabled for {where}" if where else f"alias -> {r.attrs.get('target') or '?'}"
+        return f"{what}{scope}{_date(r)}"
+    if r.kind == "symlink":
+        return f"-> {r.attrs.get('target') or '?'}{_date(r)}"
+    if r.provider == "pacman" and r.kind == "config-file":
+        pkg = r.attrs.get("package", "?")
+        base = f"from {pkg}" if r.status == "modified" else f"{r.status}, from {pkg}"
+        return base + _date(r)
+    if r.status in ("pacnew", "pacsave"):
+        return r.evidence[0] if r.evidence else r.status
+    if r.status == "unreadable":
+        return "unreadable"
+    if "size" in r.attrs:
+        return _size(r.attrs["size"]) + _date(r)
+    return r.status
+
+
+def _label(r: Resource) -> str:
+    if r.kind == "service-link" and r.attrs.get("wanted_by"):
+        return r.attrs.get("unit", r.id)
+    return r.id + ("/" if r.kind in ("config-dir", "directory") else "")
+
+
+def _path_table(resources: list[Resource], indent: str = "  ") -> list[str]:
+    if not resources:
+        return []
+    resources = sorted(resources, key=lambda r: (_label(r), r.id))
+    labels = [_label(r) for r in resources]
+    width = min(max(len(i) for i in labels), 48)
+    return [f"{indent}{lab:<{width}}  {_describe(r)}".rstrip() for lab, r in zip(labels, resources)]
+
+
+def _wrapped(names: list[str], width: int, indent: str = "  ") -> list[str]:
+    return textwrap.wrap(
+        "  ".join(names), width=width, initial_indent=indent, subsequent_indent=indent,
+        break_on_hyphens=False,
+    )
+
+
+def render(inv: Inventory, show_all: bool = False, width: int | None = None) -> str:
+    width = width or min(shutil.get_terminal_size((100, 24)).columns, 120)
+    rs = sorted(inv.resources, key=Resource.sort_key)
+    out: list[str] = []
+
+    os_info = inv.host.get("os") or {}
+    out.append(f"Sameish inspect: {os_info.get('NAME') or 'unknown OS'} ({inv.host.get('architecture')})")
+
+    def section(title: str, body: list[str]) -> None:
+        if body:
+            out.append("")
+            out.append(title)
+            out.extend(body)
+
+    # Packages
+    pkgs = [r for r in rs if r.kind == "package"]
+    chosen = [r for r in pkgs if r.classification == C.SELECTED]
+    repo = [r for r in chosen if not r.attrs.get("foreign")]
+    foreign = [r for r in pkgs if r.attrs.get("foreign") and r.classification in (C.SELECTED, C.CANDIDATE)]
+    unknown_pkgs = [r for r in pkgs if r.classification == C.UNKNOWN]
+    installer_pkgs = [r for r in pkgs if r.classification == C.BASELINE]
+    body = []
+    if repo:
+        body.append(f"  From repositories ({len(repo)}):")
+        body.extend(_wrapped([r.id for r in repo], width, "    "))
+    if foreign:
+        body.append(f"  Foreign: AUR, local builds, or dropped from repos ({len(foreign)}):")
+        body.extend(
+            _wrapped([f"{r.id}{'' if r.status == 'explicit' else ' (dep)'}" for r in foreign], width, "    ")
+        )
+    if unknown_pkgs:
+        body.append(f"  Install reason unknown ({len(unknown_pkgs)}):")
+        body.extend(_wrapped([r.id for r in unknown_pkgs], width, "    "))
+    if installer_pkgs and not show_all:
+        steps = {r.attrs.get("installer_step") for r in installer_pkgs}
+        body.append(
+            f"  Plus {len(installer_pkgs)} chosen by the installer in {len(steps)} "
+            f"step{'s' if len(steps) != 1 else ''} (show with --all)"
+        )
+    section("Packages you chose", body)
+
+    if show_all and installer_pkgs:
+        steps: dict[int, list[Resource]] = {}
+        for r in installer_pkgs:
+            steps.setdefault(r.attrs.get("installer_step", -1), []).append(r)
+        body = []
+        for _, members in sorted(steps.items()):
+            requested = members[0].attrs.get("installer_targets") or "?"
+            body.append(f"  Step requesting: {textwrap.shorten(requested, width - 20, placeholder=' …')}")
+            body.extend(_wrapped([r.id for r in members], width, "    "))
+        section(f"Packages from installation ({len(installer_pkgs)})", body)
+
+    # Configuration
+    configs = [r for r in rs if r.kind not in ("package", "service-link")]
+    services = [r for r in rs if r.kind == "service-link"]
+
+    changed = [r for r in configs if r.classification == C.SELECTED]
+    section(f"Config changed from package defaults ({len(changed)})", _path_table(changed))
+
+    added = [r for r in configs if r.classification == C.CANDIDATE]
+    section(f"Config added outside packages, probably yours ({len(added)})", _path_table(added))
+
+    svc = [r for r in services if r.classification == C.CANDIDATE]
+    section(f"Services enabled, probably by you ({len(svc)})", _path_table(svc))
+
+    review = [r for r in rs if r.classification == C.REVIEW]
+    section(f"Needs review ({len(review)})", _path_table(review))
+
+    unknown = [r for r in configs if r.classification == C.UNKNOWN]
+    if show_all:
+        section(f"Couldn't check without privileges ({len(unknown)})", _path_table(unknown))
+    elif unknown:
+        groups: dict[str, int] = {}
+        for r in unknown:
+            key = r.attrs.get("package") or "unowned " + r.kind.replace("config-", "")
+            groups[key] = groups.get(key, 0) + 1
+        summary = ", ".join(f"{k} {v}" for k, v in sorted(groups.items(), key=lambda kv: (-kv[1], kv[0])))
+        section(
+            f"Couldn't check without privileges ({len(unknown)}, show with --all)",
+            textwrap.wrap(summary, width=width, initial_indent="  ", subsequent_indent="  "),
+        )
+
+    hidden = {c: [r for r in rs if r.classification == c and r.kind != "package"] for c in HIDDEN}
+    if show_all:
+        for c in HIDDEN:
+            section(f"{HIDDEN_LABELS[c].capitalize()} ({len(hidden[c])})", _path_table(hidden[c]))
+    else:
+        parts = [f"{len(v)} {HIDDEN_LABELS[c]}" for c, v in hidden.items() if v]
+        if parts:
+            out.append("")
+            out.append(f"Hidden config: {', '.join(parts)} (show with --all)")
+
+    out.append("")
+    out.append("Coverage")
+    for cov in inv.coverage:
+        counts = ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in cov.counts.items() if v)
+        label = cov.area.replace("-", " ")
+        out.append(f"  {label}: {counts}" if counts else f"  {label}:")
+        for note in cov.notes:
+            out.extend(textwrap.wrap(note, width=width, initial_indent="    - ", subsequent_indent="      "))
+
+    if inv.warnings:
+        out.append("")
+        out.append("Warnings")
+        for w in inv.warnings:
+            out.extend(textwrap.wrap(w, width=width, initial_indent="  ! ", subsequent_indent="    "))
+    return "\n".join(out) + "\n"

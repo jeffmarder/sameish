@@ -1,0 +1,31 @@
+[2026-01-01T10:00:00+0000] [PACMAN] Running 'pacman -b /mnt//var/lib/pacman/ -r /mnt -Sy --noconfirm --needed --config=/tmp/pacman.conf.AAAA --cachedir=/mnt//var/cache/pacman/pkg/ base sudo pacman'
+[2026-01-01T10:00:00+0000] [PACMAN] synchronizing package lists
+[2026-01-01T10:00:01+0000] [ALPM] transaction started
+[2026-01-01T10:00:02+0000] [ALPM] installed filesystem (2025.10.12-1)
+[2026-01-01T10:00:02+0000] [ALPM] installed glibc (2.42+r17-1)
+[2026-01-01T10:00:03+0000] [ALPM] installed pacman (7.1.0.r9.g54d9411-1)
+[2026-01-01T10:00:03+0000] [ALPM] installed sudo (1.9.17.p2-1)
+[2026-01-01T10:00:03+0000] [ALPM] installed base (3-2)
+[2026-01-01T10:00:04+0000] [ALPM] transaction completed
+[2026-01-01T10:00:05+0000] [ALPM] running '20-systemd-sysusers.hook'...
+[2026-01-01T10:00:06+0000] [ALPM-SCRIPTLET]   Skipped: Running in chroot.
+[2026-01-01T10:01:00+0000] [PACMAN] Running 'pacman -b /mnt//var/lib/pacman/ -r /mnt -Sy --noconfirm --needed --config=/tmp/pacman.conf.BBBB htop'
+[2026-01-01T10:01:01+0000] [ALPM] transaction started
+[2026-01-01T10:01:02+0000] [ALPM] installed htop (3.4.1-1)
+[2026-01-01T10:01:02+0000] [ALPM] transaction completed
+[2026-01-01T05:30:00-0500] [PACMAN] Running 'pacman -S sudo neovim'
+[2026-01-01T05:30:05-0500] [ALPM] transaction started
+[2026-01-01T05:30:06-0500] [ALPM] reinstalled sudo (1.9.17.p2-1)
+[2026-01-01T05:30:06-0500] [ALPM] installed neovim (0.12.0-1)
+[2026-01-01T05:30:07-0500] [ALPM] transaction completed
+[2026-01-02T12:00:00-0500] [PACMAN] Running 'pacman --upgrade --noconfirm -- /home/u/.cache/paru/clone/yay-bin/yay-bin-12.5.0-1-x86_64.pkg.tar.zst'
+[2026-01-02T12:00:01-0500] [ALPM] transaction started
+[2026-01-02T12:00:01-0500] [ALPM] installed libfoo-git (r42.abcdef-1)
+[2026-01-02T12:00:01-0500] [ALPM] installed yay-bin (12.5.0-1)
+[2026-01-02T12:00:02-0500] [ALPM] transaction completed
+[2026-01-02T12:00:03-0500] [PACMAN] Running 'pacman --database --asexplicit -- yay-bin'
+[2026-01-03T09:00:00-0500] [PACMAN] Running 'pacman -S core/zsh'
+[2026-01-03T09:00:02-0500] [ALPM] transaction started
+[2026-01-03T09:00:03-0500] [ALPM] installed zsh (5.9-5)
+[2026-01-03T09:00:03-0500] [ALPM] transaction completed
+[2026-01-03T09:00:04-0500] [ALPM] running '30-systemd-daemon-reload-system.hook'...
