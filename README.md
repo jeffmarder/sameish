@@ -2,6 +2,9 @@
 
 **Keep your Linux machines the same-ish, without the discipline.**
 
+> Can't be bothered to put your dotfiles in a git repo? Neither can we.
+> Use your machines however you like, and make them the same-ish later.
+
 You have a laptop and a desktop (or three machines). You install things, tweak settings
 and enable services wherever you happen to be working. Over weeks they drift apart. That's
 fine, and it's normal. Then one day you want them back in line, so you open Sameish and:
