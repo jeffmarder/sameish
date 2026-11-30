@@ -21,9 +21,10 @@ Then you go back to using your machines normally.
 
 ## Who it's for, and who it isn't
 
-Sameish is for people who **don't want to manage their machines deliberately**. You don't
-have to commit every change to a dotfiles repo, run everything through `chezmoi`, or
-rebuild from a Nix flake. You just use your computers, and when the drift starts to bug
+Sameish is for people who **don't want to manage their machines deliberately**. Frankly,
+it's for the laziest Linux users imaginable, and we say that with love. You don't have to
+commit every change to a dotfiles repo, run everything through `chezmoi`, or rebuild from
+a Nix flake. You just use your computers, and when the drift starts to bug
 you, you get it back under control in one sitting.
 
 Dotfile managers also stop at dotfiles. Sameish looks at what you actually installed and
