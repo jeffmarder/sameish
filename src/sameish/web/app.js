@@ -215,6 +215,8 @@ function renderHeader() {
     h("span", { class: "machine right" }, h("span", { class: "dot right" }), s.right.hostname, " ", h("small", {}, s.right.os_name)),
   );
   const n = (v) => s.items.filter((i) => i.view === v).length;
+  const planned = n("planned") + s.items.reduce((a, i) => a + (i.sub_decisions || 0), 0);
+  $("planbtn").textContent = planned ? `Plan & apply (${planned})` : "Plan & apply";
   $("progress").replaceChildren(...[
     h("span", {}, h("b", {}, n("open")), " to review"),
     n("changed") ? h("span", {}, h("b", {}, n("changed")), " changed") : null,
@@ -711,6 +713,8 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "Escape" && !$("modal").hidden) { $("modal").hidden = true; return; }
+  if (S.mode === "plan" || !$("modal").hidden) return;
   const items = visibleItems();
   const idx = items.findIndex((i) => i.key === S.selected);
   const cur = items[idx];
@@ -736,8 +740,140 @@ async function decideAndAdvance(item, action, source) {
   if (S.view === "open" && next) select(next.key, true);
 }
 
+// ---------- plan & apply ----------
+const ICON = { ready: "✓", blocked: "✗", "needs-review": "?", unsupported: "–" };
+
+function setMode(mode) {
+  S.mode = mode;
+  document.querySelector(".listpane").hidden = mode === "plan";
+  $("detail").hidden = mode === "plan";
+  $("planpane").hidden = mode !== "plan";
+}
+
+async function openPlan() {
+  setMode("plan");
+  S.plan = null;
+  renderPlan();
+  try { S.plan = await api(`/api/plan?removals=${S.allowRemovals ? 1 : 0}`); }
+  catch (e) { S.plan = { error: e.message, ops: [], notes: [] }; }
+  renderPlan();
+}
+
+function closePlan() {
+  setMode("review");
+  render();
+}
+
+function renderPlan() {
+  const pane = $("planpane");
+  const job = S.job && S.job.state !== "idle" ? S.job : null;
+  const head = h("div", { class: "planhead" },
+    h("button", { class: "ghost", onclick: closePlan, disabled: job && job.state === "running" }, "← Back to review"),
+    h("h2", {}, job ? "Applying" : "Plan"), h("span", { class: "spacer" }));
+  if (job) {
+    pane.replaceChildren(head, ...applyView(job));
+    return;
+  }
+  const p = S.plan;
+  head.append(
+    h("label", {}, h("input", { type: "checkbox", checked: !!S.allowRemovals,
+      onchange: (e) => { S.allowRemovals = e.target.checked; openPlan(); } }), "Include removals"),
+    h("button", { onclick: openPlan }, "Check again"),
+    h("button", { class: "primary", disabled: !p || !!p.error || !p.ready, onclick: confirmApply },
+      p && p.ready ? `Apply ${p.ready} operation${p.ready === 1 ? "" : "s"}…` : "Apply"));
+  const parts = [head, h("p", { class: "statement" },
+    "Everything your “Use …” decisions would change, checked against each machine just now. Nothing has been changed yet.")];
+  if (!p) parts.push(h("div", { class: "spinner" }, "Checking the plan against both machines…"));
+  else if (p.error) parts.push(h("div", { class: "errors" }, p.error));
+  else if (!p.ops.length) parts.push(h("div", { class: "empty" }, "Nothing planned yet. Choose “Use …”, “Install …” or a key's value on items to plan changes."));
+  else {
+    for (const side of ["left", "right"]) {
+      const ops = p.ops.filter((o) => o.target === side);
+      if (!ops.length) continue;
+      const ready = ops.filter((o) => o.ready);
+      const sudo = ready.filter((o) => o.privileged).length;
+      const card = h("div", { class: "plancard" }, h("header", {},
+        h("span", { class: `machine ${side}` }, h("span", { class: `dot ${side}` }), sideName(side)),
+        h("span", { class: "sub" }, `${ready.length} ready${sudo ? ` · ${sudo} need sudo` : ""}`)));
+      for (const o of ops) card.append(opRow(o));
+      if (p.installs[side]) card.append(h("div", { class: "installcmd" }, `$ ${p.installs[side]}   — the package manager asks before installing`));
+      parts.push(card);
+    }
+    if (p.notes.length) parts.push(h("ul", { class: "evidence" }, p.notes.map((n) => h("li", {}, n))));
+  }
+  pane.replaceChildren(...parts);
+}
+
+function opRow(o) {
+  const removal = o.destructive && o.status === "ready" && !o.ready;
+  const cls = removal ? "removal" : o.status;
+  const item = S.session.items.find((i) => i.key === o.item);
+  const label = item ? h("a", { onclick: () => { closePlan(); select(item.key, true); } }, o.summary) : o.summary;
+  return h("div", { class: `op ${cls}` },
+    h("span", { class: "icon" }, removal ? "!" : ICON[o.status] || "?"),
+    h("span", { class: "what" }, label, o.privileged ? h("span", { class: "badge sudo" }, "sudo") : null,
+      o.destructive ? h("span", { class: "badge removal" }, "removal") : null),
+    removal ? h("span", { class: "why" }, "A removal: turn on “Include removals” to apply it.") :
+      o.reason ? h("span", { class: "why" }, o.reason) : null,
+    o.command && o.kind !== "package-install" && o.status === "ready" ? h("span", { class: "cmd" }, `$ ${o.command}`) : null);
+}
+
+function confirmApply() {
+  const p = S.plan;
+  const sudo = p.ops.filter((o) => o.ready && o.privileged).length;
+  const modal = $("modal");
+  modal.replaceChildren(h("div", { class: "modal", role: "dialog", "aria-modal": "true" },
+    h("h3", {}, `Apply ${p.ready} operation${p.ready === 1 ? "" : "s"}?`),
+    h("ul", {},
+      h("li", {}, "One machine at a time; it stops at the first failure."),
+      h("li", {}, "Files are re-checked right before writing and the old version is backed up."),
+      sudo ? h("li", {}, h("b", {}, "Package managers and sudo will prompt in the terminal running sameish ui"),
+        " — keep it visible and answer there.") : null,
+      S.allowRemovals ? h("li", {}, h("b", {}, "Removals are included.")) : null),
+    h("div", { class: "row-actions" },
+      h("button", { onclick: () => (modal.hidden = true) }, "Cancel"),
+      h("button", { class: "primary", onclick: () => { modal.hidden = true; startApply(); } }, "Apply"))));
+  modal.hidden = false;
+  modal.querySelector(".primary").focus();
+}
+
+async function startApply() {
+  try {
+    S.job = await api("/api/apply", { confirm: "apply", allow_removals: !!S.allowRemovals });
+    renderPlan();
+    pollApply();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function pollApply() {
+  try { S.job = await api("/api/apply"); } catch (e) { toast(e.message, true); return; }
+  renderPlan();
+  if (S.job.state === "running") { setTimeout(pollApply, 800); return; }
+  await reload();
+  S.details.clear();
+  render();
+  renderPlan();
+}
+
+function applyView(job) {
+  const lines = job.log.map((l) => h("div", { class: l.startsWith("$ ") ? "cmdline" : l.startsWith("✗") || l.includes("failed") ? "bad" : "" }, l));
+  const waiting = job.state === "running" && job.log.length && job.log[job.log.length - 1].startsWith("$ ");
+  const out = [];
+  if (waiting) out.push(h("div", { class: "banner warn terminal-hint" },
+    h("div", {}, h("b", {}, "Waiting for you in the terminal"), " — the command above may be asking for your password or a confirmation.")));
+  out.push(h("div", { class: "log" }, lines.length ? lines : "Starting…"));
+  if (job.state === "finished") {
+    out.push(h("p", { class: "statement" }, job.error ? `Stopped: ${job.error}` :
+      `${job.done} done, ${job.failed} failed. Both machines were inspected again.`));
+    out.push(h("button", { class: "primary", onclick: () => { S.job = null; closePlan(); } }, "Back to review"));
+  }
+  return out;
+}
+
 // ---------- boot ----------
 $("search").addEventListener("input", (e) => { S.search = e.target.value; renderList(); });
+$("planbtn").addEventListener("click", openPlan);
+$("modal").addEventListener("click", (e) => { if (e.target.id === "modal") e.target.hidden = true; });
 $("refresh").addEventListener("click", async () => {
   const b = $("refresh");
   b.disabled = true; b.textContent = "Inspecting…";
@@ -749,8 +885,9 @@ $("refresh").addEventListener("click", async () => {
 (async () => {
   try {
     await reload(); render(); renderDetail(null);
-    const deep = new URLSearchParams(location.hash.slice(1)).get("item");
-    if (deep) { S.view = "any"; render(); select(deep, true); }
+    const hash = new URLSearchParams(location.hash.slice(1));
+    if (hash.has("plan")) openPlan();
+    else if (hash.get("item")) { S.view = "any"; render(); select(hash.get("item"), true); }
   }
   catch (e) { $("detail").replaceChildren(h("div", { class: "errors" }, e.message)); }
 })();

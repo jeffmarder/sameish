@@ -53,6 +53,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
 body {
   background: var(--bg); color: var(--text);
@@ -283,3 +284,51 @@ button.suggested::after {
   padding: 2px 5px; border-radius: 4px;
 }
 .bulk button.suggested::after { display: none; }
+
+button.primary { background: var(--text); color: var(--panel); border-color: var(--text); font-weight: 600; }
+button.primary:hover { opacity: .9; }
+button.primary[disabled] { opacity: .35; }
+.planpane { grid-column: 2 / 4; overflow: auto; padding: 22px 28px 60px; min-width: 0; }
+.planhead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+.planhead h2 { margin: 0; font-size: 19px; font-weight: 650; }
+.planhead .spacer { flex: 1; }
+.planhead label { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; cursor: pointer; }
+.plancard { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); margin: 16px 0; overflow: hidden; }
+.plancard > header {
+  display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--panel-2);
+  border-bottom: 1px solid var(--line-2); font-weight: 600;
+}
+.plancard > header .sub { font-weight: 400; color: var(--muted); font-size: 13px; }
+.op { display: grid; grid-template-columns: 22px 1fr; gap: 2px 8px; padding: 9px 14px; border-bottom: 1px solid var(--line-2); }
+.op:last-child { border-bottom: 0; }
+.op .icon { font-weight: 700; text-align: center; }
+.op.ready .icon { color: var(--left); }
+.op.blocked .icon, .op.removal .icon { color: var(--warn); }
+.op.unsupported .icon, .op.needs-review .icon { color: var(--faint); }
+.op.unsupported .what, .op.blocked .what { color: var(--muted); }
+.op .what a { color: inherit; text-decoration: none; border-bottom: 1px dotted var(--faint); cursor: pointer; }
+.op .why { grid-column: 2; color: var(--muted); font-size: 12.5px; }
+.op .cmd { grid-column: 2; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.badge { font: 600 10.5px/1.6 var(--sans); padding: 0 6px; border-radius: 4px; margin-left: 6px; vertical-align: 1px; }
+.badge.sudo { background: var(--line-2); color: var(--muted); }
+.badge.removal { background: var(--warn-soft); color: var(--warn); }
+.installcmd { padding: 9px 14px; font-family: var(--mono); font-size: 12px; background: var(--panel-2); border-top: 1px solid var(--line-2); }
+.log {
+  font-family: var(--mono); font-size: 12px; background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 12px 14px; white-space: pre-wrap; max-height: 50vh; overflow: auto;
+}
+.log .cmdline { color: var(--right-ink); font-weight: 600; }
+.log .bad { color: #b3261e; }
+.terminal-hint { margin: 10px 0; }
+.modal-backdrop {
+  position: fixed; inset: 0; background: rgba(20, 20, 18, .45); display: flex; align-items: center;
+  justify-content: center; z-index: 20;
+}
+.modal-backdrop[hidden] { display: none; }
+.modal {
+  background: var(--panel); border-radius: 12px; padding: 22px 24px; width: min(520px, 92vw);
+  box-shadow: 0 20px 60px rgba(0,0,0,.25);
+}
+.modal h3 { margin: 0 0 10px; font-size: 17px; }
+.modal ul { margin: 8px 0 16px; padding-left: 20px; color: var(--muted); font-size: 13.5px; }
+.modal .row-actions { display: flex; justify-content: flex-end; gap: 8px; }

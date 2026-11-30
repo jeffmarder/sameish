@@ -45,6 +45,7 @@ class App:
         self.machines = machines or {"left": None, "right": None}
         self.refresh_metadata = refresh_metadata
         self.lock = threading.Lock()
+        self.job: dict[str, Any] | None = None
         self.content_cache: dict[tuple[str, str], dict[str, Any]] = {}
         self.refresh()
 
@@ -165,6 +166,69 @@ class App:
 
         return {"left": describe("left", names(item.left)), "right": describe("right", names(item.right))}
 
+    # --- plan and apply -------------------------------------------------------------
+    def plan(self, allow_removals: bool = False) -> dict[str, Any]:
+        from ..apply import command_preview
+        from ..plan import Op, build_plan
+
+        if any(m is None for m in self.machines.values()):
+            return {"error": "apply needs both machines live ('local' or an SSH host), not saved inventories",
+                    "ops": [], "notes": []}
+        with self.lock:  # snapshot; probing the machines happens outside the lock
+            import copy
+            cmp, items, inv, eqv = self.cmp, copy.deepcopy(self.items), self.inv, self.equivalences
+            decisions = copy.deepcopy(self.store.decisions)
+        plan = build_plan(cmp, items, decisions, inv, self.machines,
+                          refresh_metadata=self.refresh_metadata, equivalences=eqv)
+        self.last_plan = plan
+        out = plan.to_dict()
+        for op, d in zip(plan.ops, out["ops"]):
+            d["command"] = command_preview(op) if op.kind not in ("file-write", "file-delete", "keys-patch") else ""
+            d["ready"] = op.status == "ready" and (allow_removals or not op.destructive)
+        out["installs"] = {}
+        for side in ("left", "right"):
+            names = sorted({n for o in plan.ops if o.target == side and o.kind == "package-install"
+                            and o.status == "ready" for n in o.params.get("names", [])})
+            fam = next((o.params.get("family") for o in plan.ops if o.target == side and o.kind == "package-install"), None)
+            if names:
+                out["installs"][side] = command_preview(Op("", side, "package-install", "", privileged=True,
+                                                           params={"family": fam, "names": names}))
+        out["ready"] = sum(1 for d in out["ops"] if d["ready"])
+        return out
+
+    def start_apply(self, allow_removals: bool) -> dict[str, Any]:
+        from ..apply import apply_plan
+
+        with self.lock:
+            if self.job and self.job["state"] == "running":
+                raise ValueError("an apply is already running")
+            plan = getattr(self, "last_plan", None)
+            if plan is None:
+                raise ValueError("review the plan first")
+            job = {"state": "running", "log": [], "done": 0, "failed": 0, "error": None}
+            self.job = job
+
+        def run() -> None:
+            try:
+                outcomes = apply_plan(plan, self.machines, allow_removals=allow_removals, echo=job["log"].append)
+                job["done"] = sum(1 for o in outcomes if o.ok)
+                job["failed"] = sum(1 for o in outcomes if not o.ok)
+                job["log"].append("Inspecting both machines again…")
+                self.refresh()
+                job["log"].append("Done.")
+            except Exception as exc:  # noqa: BLE001 - report to the page
+                job["error"] = str(exc)
+            finally:
+                self.last_plan = None
+                job["state"] = "finished"
+
+        threading.Thread(target=run, daemon=True).start()
+        return self.job_status()
+
+    def job_status(self) -> dict[str, Any]:
+        job = self.job or {"state": "idle", "log": []}
+        return {k: (list(v) if k == "log" else v) for k, v in job.items()}
+
     # --- equivalences ---------------------------------------------------------------
     def search(self, side: str, text: str) -> dict[str, Any]:
         """Search one machine's repositories, plus packages already installed there."""
@@ -230,6 +294,7 @@ class App:
                     self.store.decide(target, action, source)
                 done.append(key)
             self.store.save()
+            self.last_plan = None  # decisions changed: the reviewed plan no longer applies
             for i in self.items:
                 i.decision, i.view = None, "open"
             apply_decisions(self.items, self.store)
@@ -290,6 +355,10 @@ def make_handler(app: App, token: str, port_ref: list[int]):
                     return self._json(HTTPStatus.OK, app.session())
                 if url.path == "/api/item":
                     return self._json(HTTPStatus.OK, app.detail((query.get("key") or [""])[0]))
+                if url.path == "/api/plan":
+                    return self._json(HTTPStatus.OK, app.plan((query.get("removals") or ["0"])[0] == "1"))
+                if url.path == "/api/apply":
+                    return self._json(HTTPStatus.OK, app.job_status())
                 if url.path == "/api/search":
                     side = (query.get("side") or [""])[0]
                     if side not in ("left", "right"):
@@ -317,6 +386,10 @@ def make_handler(app: App, token: str, port_ref: list[int]):
                     if payload.get("action") == "use" and payload.get("source") not in ("left", "right"):
                         return self._json(HTTPStatus.BAD_REQUEST, {"error": "use needs a source"})
                     return self._json(HTTPStatus.OK, app.decide(payload))
+                if url.path == "/api/apply":
+                    if payload.get("confirm") != "apply":
+                        return self._json(HTTPStatus.BAD_REQUEST, {"error": "apply needs explicit confirmation"})
+                    return self._json(HTTPStatus.OK, app.start_apply(bool(payload.get("allow_removals"))))
                 if url.path == "/api/equivalence":
                     return self._json(HTTPStatus.OK, app.equivalence(payload))
                 if url.path == "/api/refresh":

@@ -170,6 +170,12 @@ POSTs) and opens your browser. Ctrl-C stops it.
     paths refused, size-capped). Key/value files (KDE/INI, JSON, TOML, `key=value`)
     are compared key by key, with likely app-state keys collapsed. Click a value to
     choose that machine's value for that key. Other files get a side-by-side diff.
+- **Plan & apply** (header button, or `#plan`): the same plan as `sameish plan`, checked
+  against both machines, with sudo/removal badges, reasons and exact commands. "Include
+  removals" is opt-in. Apply asks for confirmation, then runs one machine at a time with
+  a live log. Package managers and sudo prompt in the terminal running `sameish ui`,
+  and the page tells you when a command is waiting there. Afterwards both machines are
+  inspected again. Changing any decision invalidates the reviewed plan.
 - Buttons say what will happen ("Install on desktop", "Remove on laptop",
   "Use laptop's"). Decisions are plans; nothing is applied yet.
 - Keys: `j`/`k` move, `x` select, `1`/`2` use left/right, `d` keep different,

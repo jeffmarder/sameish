@@ -287,3 +287,54 @@ def test_stow_managed_file_is_never_deleted(world):
     assert op.status == "unsupported" and "Stow" in op.reason
     apply_plan(plan, machines, allow_removals=True, echo=lambda s: None)
     assert link.is_symlink() and source.exists()
+
+
+def test_ui_plan_and_apply_flow(world):
+    import json
+    import threading
+    import time
+    from http.server import ThreadingHTTPServer
+
+    from sameish.web.server import App, make_handler
+    from test_web import TOKEN, call
+
+    cmp, items, store, inv, machines = session(world)
+    snapshots = {"L": inv["left"], "R": inv["right"]}
+
+    def loader(spec):
+        side = "left" if spec == "L" else "right"
+        fresh = inspect(FixtureRunner({}, tools=set()), root=world[side][0], machine="x86_64",
+                        home=world[side][1]).to_dict()
+        fresh["host"]["hostname"] = snapshots[spec]["host"]["hostname"]
+        return fresh
+
+    app = App("L", "R", loader, machines=machines)
+    port = [0]
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, TOKEN, port))
+    port[0] = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{port[0]}"
+    try:
+        assert call(f"{base}/api/decide", {"action": "use", "source": "left",
+                                           "items": [{"key": "home:~/.config/htop"}]})[0] == 200
+        plan = json.loads(call(f"{base}/api/plan")[1])
+        assert plan["ready"] == 1 and plan["ops"][0]["kind"] == "file-write"
+        assert call(f"{base}/api/apply", {"allow_removals": False})[0] == 400  # no explicit confirmation
+        status, body = call(f"{base}/api/apply", {"confirm": "apply", "allow_removals": False})
+        assert status == 200
+        for _ in range(100):
+            job = json.loads(call(f"{base}/api/apply")[1])
+            if job["state"] == "finished":
+                break
+            time.sleep(0.05)
+        assert job["state"] == "finished" and job["done"] == 1 and not job["error"], job
+        assert (world["right"][1] / ".config/htop/htoprc").read_text() == "tree_view=1\n"
+        session_after = json.loads(call(f"{base}/api/session")[1])
+        assert not any(i["key"] == "home:~/.config/htop" for i in session_after["items"])  # now the same
+        # A decision change invalidates the reviewed plan.
+        call(f"{base}/api/plan")
+        call(f"{base}/api/decide", {"action": "ignore", "items": [{"key": "home:~/.config/kdeglobals"}]})
+        assert call(f"{base}/api/apply", {"confirm": "apply"})[0] == 400
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
