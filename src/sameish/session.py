@@ -124,7 +124,7 @@ def build_items(cmp: Comparison) -> list[Item]:
                 lv, rv = (mine, theirs) if side == "left" else (theirs, mine)
             items.append(Item(
                 key=key, area="package", title=title, state=state, left=lv, right=rv,
-                detail={"candidates": m.candidates, "evidence": m.evidence},
+                detail={"candidates": m.candidates, "evidence": m.evidence, "confirmed": m.confirmed},
                 fingerprint=by_machine(lv, rv),
             ))
     return sorted(items, key=lambda i: (i.area, i.key))

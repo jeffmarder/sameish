@@ -44,7 +44,10 @@ def _needs_lookup(item: Item) -> tuple[str, str] | None:
 
 
 def enrich(items: list[Item], inv: dict[str, dict[str, Any]], machines: dict[str, Machine | None],
-           refresh_metadata: bool = False) -> list[str]:
+           refresh_metadata: bool = False, equivalences=None) -> list[str]:
+    from .compare import CONFIRMED
+    from .equivalence import family_of
+
     notes: list[str] = []
     wanted: dict[str, list[tuple[Item, dict[str, Any]]]] = {"left": [], "right": []}
     for item in items:
@@ -58,6 +61,14 @@ def enrich(items: list[Item], inv: dict[str, dict[str, Any]], machines: dict[str
         item.detail["distro_specific_strong"] = any(
             not r.startswith("installs package-manager files") for r in pkg["distro_specific"])
         item.detail["source_family"] = _family(inv[src])
+        eq = (equivalences.lookup(family_of(inv[src]), pkg["name"], family_of(inv[dest]))
+              if equivalences is not None else None)
+        if eq:
+            item.detail["confirmed"] = True
+            item.detail["availability"] = {"status": "other-name", "candidates": eq, "evidence": [CONFIRMED],
+                                           "confirmed": True, "family": family_of(inv[dest]),
+                                           "source_name": pkg["name"], "source_foreign": pkg["foreign"]}
+            continue
         wanted[dest].append((item, pkg))
     for dest, entries in wanted.items():
         if not entries:
@@ -102,6 +113,8 @@ def strongly_specific(item: Item) -> bool:
 def reconcilability(item: Item) -> str:
     """One word for how a package item can be reconciled (for grouping in views)."""
     av = item.detail.get("availability") or {}
+    if av.get("confirmed"):
+        return "other-name"
     status = av.get("status", "unknown")
     if item.detail.get("distro_specific") and (strongly_specific(item) or status not in ("same-name", "other-name")):
         return "distro-specific"

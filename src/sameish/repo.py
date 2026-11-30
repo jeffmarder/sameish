@@ -234,3 +234,24 @@ def search(family: str, runner: Runner, packages: list[dict[str, Any]], refresh:
             by_url.setdefault(u, set()).add(n)
     return {"error": None, "results": {p["name"]: find_candidates(p, index, providers, by_token, by_url)
                                        for p in packages if p.get("name")}}
+
+
+def query(family: str, runner: Runner, text: str, refresh: bool = False, limit: int = 40) -> dict[str, Any]:
+    """Free-text search of this machine's repositories by name and description (for picking a
+    counterpart by hand). Name matches rank first."""
+    index, error = arch_index(runner) if family == "arch" else fedora_index(runner, refresh) \
+        if family == "fedora" else ({}, "no package manager support on this machine")
+    if error:
+        return {"error": error, "results": []}
+    words = [w for w in re.findall(r"[a-z0-9+.-]+", text.lower()) if w][:6]
+    if not words:
+        return {"error": None, "results": []}
+    scored = []
+    for name, meta in index.items():
+        n, d = name.lower(), (meta.get("description") or "").lower()
+        if not all(w in n or w in d for w in words):
+            continue
+        rank = (0 if n == " ".join(words) else 1 if all(w in n for w in words) else 2, len(n), n)
+        scored.append((rank, {"name": name, "description": meta.get("description", ""), "url": meta.get("url", "")}))
+    scored.sort(key=lambda x: x[0])
+    return {"error": None, "results": [r for _, r in scored[:limit]]}

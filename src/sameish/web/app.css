@@ -259,3 +259,17 @@ kbd {
 }
 .hint { margin-top: 26px; color: var(--faint); font-size: 12px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .spinner { color: var(--muted); padding: 14px 0; }
+
+.picker-row { display: flex; gap: 8px; margin-top: 4px; }
+input.picker {
+  flex: 1; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--bg); color: var(--text); font: inherit;
+}
+.results { margin-top: 8px; max-height: 320px; overflow: auto; }
+.result {
+  display: grid; grid-template-columns: 18px auto auto 1fr; gap: 8px; align-items: baseline;
+  padding: 6px 4px; border-bottom: 1px solid var(--line-2); cursor: pointer;
+}
+.result:hover { background: var(--panel-2); }
+.result .rdesc { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.result .tag { margin-left: 0; }

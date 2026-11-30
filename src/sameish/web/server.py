@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlparse
 
 from ..availability import enrich
 from ..compare import compare
+from ..equivalence import Equivalences, family_of
 from ..content import ContentError, compare_setting, read_setting
 from ..session import DecisionStore, Item, apply_decisions, build_items, save_last_session
 from ..transport import TransportError, run_remote
@@ -47,12 +48,21 @@ class App:
 
     # --- session --------------------------------------------------------------------
     def refresh(self) -> None:
-        inv_l, inv_r = (self.loader(s) for s in self.specs)
-        cmp = compare(inv_l, inv_r)
+        """Inspect both machines again, then recompute."""
+        self.recompute(*(self.loader(s) for s in self.specs))
+
+    def recompute(self, inv_l=None, inv_r=None) -> None:
+        """Rebuild the session from inventories (the cached ones by default), e.g. after a
+        confirmed equivalence."""
+        if inv_l is None:
+            inv_l, inv_r = self.inv["left"], self.inv["right"]
+        self.equivalences = Equivalences.load()
+        cmp = compare(inv_l, inv_r, self.equivalences)
         items = build_items(cmp)
         store = DecisionStore.for_peers(cmp.left, cmp.right)
         apply_decisions(items, store)
-        cmp.notes.extend(enrich(items, {"left": inv_l, "right": inv_r}, self.machines, self.refresh_metadata))
+        cmp.notes.extend(enrich(items, {"left": inv_l, "right": inv_r}, self.machines, self.refresh_metadata,
+                                self.equivalences))
         save_last_session(cmp, items)
         with self.lock:
             self.inv = {"left": inv_l, "right": inv_r}
@@ -150,6 +160,43 @@ class App:
 
         return {"left": describe("left", names(item.left)), "right": describe("right", names(item.right))}
 
+    # --- equivalences ---------------------------------------------------------------
+    def search(self, side: str, text: str) -> dict[str, Any]:
+        """Search one machine's repositories, plus packages already installed there."""
+        machine = self.machines.get(side)
+        installed = []
+        q = text.lower().strip()
+        if q:
+            for name, entry in self.inv[side].get("package_index", {}).items():
+                if q in name.lower():
+                    installed.append({"name": name, "description": "", "url": entry.get("url", ""), "installed": True})
+        installed.sort(key=lambda r: (len(r["name"]), r["name"]))
+        if machine is None:
+            return {"error": "no live machine to search", "results": installed[:20]}
+        try:
+            (found,) = machine.probe([{"kind": "query", "text": text}], refresh_metadata=self.refresh_metadata)
+        except Exception as exc:  # noqa: BLE001
+            return {"error": str(exc), "results": installed[:20]}
+        names = {r["name"] for r in installed}
+        results = installed[:20] + [r for r in found.get("results", []) if r["name"] not in names]
+        return {"error": found.get("error"), "results": results[:50]}
+
+    def equivalence(self, payload: dict[str, Any]) -> dict[str, Any]:
+        side, name = payload.get("side"), payload.get("name")
+        if side not in ("left", "right") or not isinstance(name, str):
+            raise ValueError("bad equivalence request")
+        other = "right" if side == "left" else "left"
+        fam, ofam = family_of(self.inv[side]), family_of(self.inv[other])
+        eqv = Equivalences.load()
+        names = [n for n in payload.get("names", []) if isinstance(n, str)]
+        if names:
+            eqv.confirm(fam, [name], ofam, names)
+        else:
+            eqv.forget(fam, [name], ofam)
+        eqv.save()
+        self.recompute()
+        return self.session()
+
     # --- decisions ------------------------------------------------------------------
     def decide(self, payload: dict[str, Any]) -> dict[str, Any]:
         action = payload.get("action")
@@ -238,6 +285,11 @@ def make_handler(app: App, token: str, port_ref: list[int]):
                     return self._json(HTTPStatus.OK, app.session())
                 if url.path == "/api/item":
                     return self._json(HTTPStatus.OK, app.detail((query.get("key") or [""])[0]))
+                if url.path == "/api/search":
+                    side = (query.get("side") or [""])[0]
+                    if side not in ("left", "right"):
+                        return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad side"})
+                    return self._json(HTTPStatus.OK, app.search(side, (query.get("q") or [""])[0][:200]))
             except KeyError:
                 return self._json(HTTPStatus.NOT_FOUND, {"error": "no such item"})
             self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
@@ -260,10 +312,14 @@ def make_handler(app: App, token: str, port_ref: list[int]):
                     if payload.get("action") == "use" and payload.get("source") not in ("left", "right"):
                         return self._json(HTTPStatus.BAD_REQUEST, {"error": "use needs a source"})
                     return self._json(HTTPStatus.OK, app.decide(payload))
+                if url.path == "/api/equivalence":
+                    return self._json(HTTPStatus.OK, app.equivalence(payload))
                 if url.path == "/api/refresh":
                     app.refresh()
                     return self._json(HTTPStatus.OK, app.session())
-            except (TransportError, ValueError, OSError) as exc:
+            except ValueError as exc:
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except (TransportError, OSError) as exc:
                 return self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
             self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
 

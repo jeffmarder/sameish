@@ -69,6 +69,15 @@ def main(argv: list[str] | None = None) -> int:
         if name == "plan":
             sp.add_argument("--json", action="store_true", help="emit the plan as JSON")
 
+    p_same = sub.add_parser(
+        "same", help="confirm that packages on two distributions are the same software",
+        description="Example: sameish same arch:vulkan-radeon fedora:mesa-vulkan-drivers. "
+                    "Several names on one side are allowed (comma-separated). --forget removes it.")
+    p_same.add_argument("first", help="FAMILY:NAME[,NAME...], e.g. arch:noto-fonts-cjk")
+    p_same.add_argument("second", nargs="?", help="FAMILY:NAME[,NAME...], e.g. fedora:google-noto-sans-cjk-fonts")
+    p_same.add_argument("--forget", action="store_true", help="remove the confirmation for FIRST")
+    sub.add_parser("equivalences", help="list package equivalences you have confirmed")
+
     sub.add_parser("_machine")  # internal: helper for peer operations (request inside the archive)
 
     p_content = sub.add_parser("content", help="print one home setting's content as JSON (redacted)")
@@ -96,6 +105,8 @@ def main(argv: list[str] | None = None) -> int:
         return _decide(args)
     if args.command == "decisions":
         return _decisions()
+    if args.command in ("same", "equivalences"):
+        return _same(args)
     if args.command in ("plan", "apply"):
         return _plan_or_apply(args)
     if args.command == "_machine":
@@ -147,6 +158,7 @@ def _load_side(spec: str) -> dict:
 def _compare(args) -> int:
     from .availability import enrich
     from .compare import InventoryError, compare
+    from .equivalence import Equivalences
     from .render import render_session
     from .session import DecisionStore, apply_decisions, build_items, save_last_session
     from .transport import TransportError
@@ -157,12 +169,13 @@ def _compare(args) -> int:
     except (InventoryError, TransportError, OSError, ValueError) as exc:
         print(f"sameish: {exc}", file=sys.stderr)
         return 1
-    result = compare(a, b)
+    eqv = Equivalences.load()
+    result = compare(a, b, eqv)
     items = build_items(result)
     store = DecisionStore.for_peers(result.left, result.right)
     apply_decisions(items, store)
     result.notes.extend(enrich(items, {"left": a, "right": b}, _machines_or_none(left, right),
-                               args.refresh_metadata))
+                               args.refresh_metadata, eqv))
     save_last_session(result, items)
     if args.json:
         json.dump({"schema": "sameish.session/0", "left": result.left, "right": result.right,
@@ -249,6 +262,7 @@ def _plan_or_apply(args) -> int:
     from .apply import apply_plan
     from .availability import enrich
     from .compare import InventoryError, compare
+    from .equivalence import Equivalences
     from .plan import build_plan
     from .render import render_plan
     from .session import DecisionStore, apply_decisions, build_items
@@ -261,15 +275,16 @@ def _plan_or_apply(args) -> int:
     except (InventoryError, TransportError, OSError, ValueError) as exc:
         print(f"sameish: {exc}", file=sys.stderr)
         return 1
-    cmp = compare(a, b)
+    eqv = Equivalences.load()
+    cmp = compare(a, b, eqv)
     items = build_items(cmp)
     store = DecisionStore.for_peers(cmp.left, cmp.right)
     apply_decisions(items, store)
     print("sameish: checking the plan against both machines...", file=sys.stderr)
     planned = [i for i in items if i.view == "planned"]
-    cmp.notes.extend(enrich(planned, {"left": a, "right": b}, machines, args.refresh_metadata))
+    cmp.notes.extend(enrich(planned, {"left": a, "right": b}, machines, args.refresh_metadata, eqv))
     plan = build_plan(cmp, items, store.decisions, {"left": a, "right": b}, machines,
-                      refresh_metadata=args.refresh_metadata)
+                      refresh_metadata=args.refresh_metadata, equivalences=eqv)
     if args.command == "plan" and args.json:
         json.dump(plan.to_dict(), sys.stdout, indent=2)
         sys.stdout.write("\n")
@@ -303,3 +318,39 @@ def _machines_or_none(left: str, right: str) -> dict:
         except ValueError:
             out[side] = None
     return out
+
+
+def _same(args) -> int:
+    from .equivalence import Equivalences
+
+    eqv = Equivalences.load()
+    if args.command == "equivalences":
+        if not eqv.records:
+            print("no confirmed equivalences yet")
+        for r in eqv.records:
+            print(f"{r['a']['family']}:{','.join(r['a']['names'])}  =  {r['b']['family']}:{','.join(r['b']['names'])}")
+        return 0
+
+    def parse(spec: str) -> tuple[str, list[str]]:
+        fam, _, names = spec.partition(":")
+        return fam, [n for n in names.split(",") if n]
+
+    fam, names = parse(args.first)
+    if args.forget:
+        others = {"arch": "fedora", "fedora": "arch"}
+        removed = eqv.forget(fam, names, parse(args.second)[0] if args.second else others.get(fam, ""))
+        eqv.save()
+        print("forgotten" if removed else "nothing to forget")
+        return 0
+    if not args.second:
+        print("sameish: give both sides, e.g. sameish same arch:fd fedora:fd-find", file=sys.stderr)
+        return 2
+    ofam, onames = parse(args.second)
+    try:
+        eqv.confirm(fam, names, ofam, onames)
+    except ValueError as exc:
+        print(f"sameish: {exc}", file=sys.stderr)
+        return 2
+    eqv.save()
+    print(f"{fam}:{','.join(names)} = {ofam}:{','.join(onames)}")
+    return 0

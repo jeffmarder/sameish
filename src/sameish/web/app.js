@@ -526,10 +526,91 @@ function packageDetail(item, detail) {
     wrap.append(h("div", { class: "card" }, h("header", {}, `In ${dest}'s repositories`),
       h("div", { class: "body" }, h("ul", { class: "evidence" }, lines))));
   }
+  const cp = counterpartCard(item);
+  if (cp) wrap.append(cp);
   const ev = (item.detail && item.detail.evidence) || [];
   if (ev.length) wrap.append(h("div", { class: "card" }, h("header", {}, "Why these match"),
     h("div", { class: "body" }, h("ul", { class: "evidence" }, ev.map((e) => h("li", {}, e))))));
   return wrap;
+}
+
+// Which side chose the package, and which side needs a counterpart.
+function counterpartSides(item) {
+  const s = item.state, side = sideOf(item);
+  if (s.startsWith("only-")) return [side, other(side)];
+  if (s.startsWith("possible-on-") || s.startsWith("renamed-on-")) return [other(side), side];
+  return null;
+}
+
+function counterpartCard(item) {
+  const sides = counterpartSides(item);
+  if (!sides) return null;
+  const [src, dest] = sides;
+  const name = (item[src] || {}).chosen || item.title;
+  const d = item.detail;
+  const av = d.availability || {};
+  const suggested = (av.candidates && av.candidates.length ? av.candidates : d.candidates || []).slice(0, 4);
+  const body = h("div", { class: "body" });
+  const card = h("div", { class: "card" }, h("header", {}, `Counterpart on ${sideName(dest)}`), body);
+
+  if (d.confirmed) {
+    body.append(h("p", { class: "note", style: "margin:0 0 8px" }, "You confirmed: ",
+      h("b", {}, name), ` on ${sideName(src)} is the same as `, h("b", {}, suggested.join(", ")), ` on ${sideName(dest)}.`),
+      h("button", { class: "ghost", onclick: () => setEquivalence(item, src, name, []) }, "Forget this"));
+    return card;
+  }
+  if (suggested.length) {
+    body.append(h("p", { class: "note", style: "margin:0 0 8px" },
+      "Is it the same software? Confirming makes Sameish use it from now on (also for other machines)."));
+    const row = h("div", { class: "actions" });
+    for (const c of suggested)
+      row.append(h("button", { onclick: () => setEquivalence(item, src, name, [c]) }, `Yes, it's ${c}`));
+    if (suggested.length > 1)
+      row.append(h("button", { onclick: () => setEquivalence(item, src, name, suggested) }, "All of these together"));
+    body.append(row);
+  } else {
+    body.append(h("p", { class: "note", style: "margin:0 0 8px" },
+      `Nothing found automatically. If ${sideName(dest)} has it under a name Sameish can't guess, find it here; ` +
+      `if it has no counterpart, choose “Keep different” above.`));
+  }
+  const results = h("div", { class: "results" });
+  const chosen = new Set();
+  const confirmBtn = h("button", { class: "use-" + dest, disabled: true,
+    onclick: () => setEquivalence(item, src, name, [...chosen]) }, "Confirm as the same software");
+  let timer;
+  const input = h("input", { type: "search", class: "picker", placeholder: `Search ${sideName(dest)}'s packages…`,
+    oninput: (e) => { clearTimeout(timer); timer = setTimeout(() => runSearch(e.target.value), 300); } });
+  async function runSearch(q) {
+    if (!q.trim()) { results.replaceChildren(); return; }
+    results.replaceChildren(h("div", { class: "spinner" }, "Searching…"));
+    try {
+      const r = await api(`/api/search?side=${dest}&q=${encodeURIComponent(q)}`);
+      const rows = r.results.map((x) => h("label", { class: "result" },
+        h("input", { type: "checkbox", checked: chosen.has(x.name), onchange: (e) => {
+          e.target.checked ? chosen.add(x.name) : chosen.delete(x.name);
+          confirmBtn.disabled = chosen.size === 0;
+          confirmBtn.textContent = chosen.size > 1 ? `Confirm these ${chosen.size} as the same software` : "Confirm as the same software";
+        } }),
+        h("span", { class: "rname mono" }, x.name), x.installed ? h("span", { class: `tag ${dest}` }, "installed") : null,
+        h("span", { class: "rdesc" }, x.description || "")));
+      results.replaceChildren(...(rows.length ? rows : [h("div", { class: "note" }, "No matches.")]),
+        ...(r.error ? [h("div", { class: "errors" }, r.error)] : []));
+    } catch (e) { results.replaceChildren(h("div", { class: "errors" }, e.message)); }
+  }
+  body.append(h("div", { class: "picker-row" }, input, confirmBtn), results);
+  return card;
+}
+
+async function setEquivalence(item, side, name, names) {
+  try {
+    S.session = await api("/api/equivalence", { side, name, names });
+    S.details.clear();
+    render();
+    const again = S.session.items.find((i) => i.key === item.key) ||
+      S.session.items.find((i) => i.area === "package" && i.key.split(/[:|]/).includes(name));
+    if (again) select(again.key); else renderDetail(null);
+    toast(names.length ? `Remembered: ${name} = ${names.join(", ")}` : `Forgot the counterpart of ${name}`);
+  } catch (e) { toast(e.message, true); }
 }
 
 function render() {

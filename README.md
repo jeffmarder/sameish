@@ -117,6 +117,31 @@ Lookups are cache-only. On Fedora they read the system's dnf cache
 download metadata instead. The UI's "Can't reconcile" filter lists the last two
 groups, so they can be marked "keep different" in one go.
 
+### When metadata can't tell: confirm it yourself
+
+Some packages are the same software with nothing in common in their metadata
+(`vulkan-radeon` ↔ `mesa-vulkan-drivers`, `postgresql-libs` ↔ `libpq`), and some matches
+are ambiguous (`noto-fonts-cjk` → several Fedora font packages). Confirm them once:
+
+- in the UI: the package's "Counterpart on …" card. Confirm a suggestion, or search the
+  other machine's repositories and installed packages and pick one or more;
+- or on the command line: `sameish same arch:vulkan-radeon fedora:mesa-vulkan-drivers`.
+  `sameish equivalences` lists them; `--forget` removes one.
+
+Confirmations live in `$XDG_STATE_HOME/sameish/equivalences.json`, per distribution rather
+than per machine, so they apply to every Arch/Fedora pair. They override guessing in
+compare, availability, plan and apply. They're a record of your decisions; nothing is
+shipped or inferred.
+
+## Stow-managed settings
+
+A setting reached through a GNU Stow link is compared by its source's content, so it
+lines up with a plain copy on the other machine. Links are followed only when their
+target is a real path inside your home, with no further symlinks. The UI tags such
+settings ("Stow on archlinux") and names the package and source. Writes to a
+Stow-managed side go to the source file in your dotfiles repo (reviewable with
+`git diff`), never through the link. Deleting Stow-managed files is left to you.
+
 ## Review sessions and decisions
 
 `compare` turns differences into **items** with stable keys (`package:fd`,

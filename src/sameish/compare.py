@@ -60,6 +60,10 @@ class PackageMatch:
     status: str  # "same-name", "other-name", "possible", "missing"
     candidates: list[str] = field(default_factory=list)
     evidence: list[str] = field(default_factory=list)
+    confirmed: bool = False  # you confirmed the counterpart yourself
+
+
+CONFIRMED = "you confirmed these are the same"
 
 
 def normalize_url(url: str) -> str:
@@ -248,7 +252,7 @@ def _areas(inv: dict[str, Any]) -> set[str]:
     return areas
 
 
-def compare(left: dict[str, Any], right: dict[str, Any]) -> Comparison:
+def compare(left: dict[str, Any], right: dict[str, Any], equivalences=None) -> Comparison:
     cmp = Comparison(_host_label(left), _host_label(right))
     al, ar = _areas(left), _areas(right)
     both = al & ar
@@ -269,7 +273,7 @@ def compare(left: dict[str, Any], right: dict[str, Any]) -> Comparison:
     if "packages" not in both:
         cmp.notes.append("packages not compared: not inventoried on both machines")
     else:
-        _compare_packages(cmp, left, right)
+        _compare_packages(cmp, left, right, equivalences)
     cmp.notes.append("home settings are compared by content fingerprint; values are not shown")
     return cmp
 
@@ -326,13 +330,23 @@ def _index(inv: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {}
 
 
-def _compare_packages(cmp: Comparison, left: dict[str, Any], right: dict[str, Any]) -> None:
+def _compare_packages(cmp: Comparison, left: dict[str, Any], right: dict[str, Any], equivalences=None) -> None:
+    from .equivalence import family_of
+
     pl, pr = _chosen_packages(left), _chosen_packages(right)
     il, ir = _index(left), _index(right)
+    fl, fr = family_of(left), family_of(right)
     cmp.packages_both = len(pl & pr)
-    for chosen, own, other, out in ((pl - pr, il, ir, cmp.package_matches_left),
-                                    (pr - pl, ir, il, cmp.package_matches_right)):
+    for chosen, own, other, out, fam, ofam in ((pl - pr, il, ir, cmp.package_matches_left, fl, fr),
+                                               (pr - pl, ir, il, cmp.package_matches_right, fr, fl)):
         for name in sorted(chosen):
+            eq = equivalences.lookup(fam, name, ofam) if equivalences is not None and fam != ofam else None
+            if eq:
+                if all(n in other for n in eq):
+                    out.append(PackageMatch(name, "other-name", eq, [CONFIRMED], confirmed=True))
+                else:
+                    out.append(PackageMatch(name, "missing", [], [CONFIRMED + ": " + ", ".join(eq)], confirmed=True))
+                continue
             if not other:
                 out.append(PackageMatch(name, "missing", evidence=["other machine has no package index"]))
                 continue

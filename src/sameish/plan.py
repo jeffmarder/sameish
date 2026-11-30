@@ -80,7 +80,7 @@ def _files_of(res: dict[str, Any] | None) -> dict[str, str] | None:
 
 
 def build_plan(cmp, items: list[Item], decisions: dict[str, dict[str, Any]], inv: dict[str, dict[str, Any]],
-               machines: dict[str, Machine], refresh_metadata: bool = False) -> Plan:
+               machines: dict[str, Machine], refresh_metadata: bool = False, equivalences=None) -> Plan:
     plan = Plan(cmp.left, cmp.right)
     side_of_key = {cmp.left["machine_key"]: "left", cmp.right["machine_key"]: "right"}
     by_key = {i.key: i for i in items}
@@ -102,7 +102,7 @@ def build_plan(cmp, items: list[Item], decisions: dict[str, dict[str, Any]], inv
             _plan_stow(plan, item, src, inv)
 
     _plan_key_decisions(plan, by_key, decisions, side_of_key, inv)
-    _resolve_packages(plan, pkg_requests, inv, machines, refresh_metadata)
+    _resolve_packages(plan, pkg_requests, inv, machines, refresh_metadata, equivalences)
     _probe_units_and_stow(plan, machines)
     plan.ops.sort(key=lambda o: (o.target, KIND_ORDER.index(o.kind) if o.kind in KIND_ORDER else 99, o.item))
     return plan
@@ -144,7 +144,7 @@ def _plan_package(plan: Plan, item: Item, src: str, inv, pkg_requests) -> None:
                            privileged=True, params={"names": [name], "reason": "dependency"}))
 
 
-def _resolve_packages(plan: Plan, pkg_requests, inv, machines, refresh: bool) -> None:
+def _resolve_packages(plan: Plan, pkg_requests, inv, machines, refresh: bool, equivalences=None) -> None:
     from .availability import FAMILY_LABEL, enrich
 
     for dest, reqs in pkg_requests.items():
@@ -152,7 +152,7 @@ def _resolve_packages(plan: Plan, pkg_requests, inv, machines, refresh: bool) ->
             continue
         missing = [item for item, _ in reqs if "availability" not in item.detail]
         if missing:
-            plan.notes.extend(enrich(missing, inv, machines, refresh))
+            plan.notes.extend(enrich(missing, inv, machines, refresh, equivalences))
         for item, src in reqs:
             av = item.detail.get("availability") or {"status": "unknown", "reason": "not looked up"}
             name = av.get("source_name") or item.title
@@ -164,10 +164,10 @@ def _resolve_packages(plan: Plan, pkg_requests, inv, machines, refresh: bool) ->
             if specific and reconcilability(item) == "distro-specific":
                 fam = FAMILY_LABEL.get(item.detail.get("source_family"), "its distribution")
                 op.status, op.reason = "unsupported", f"specific to {fam}: " + "; ".join(specific)
-            elif status in ("same-name", "other-name") and len(cands) == 1:
+            elif status in ("same-name", "other-name") and (len(cands) == 1 or av.get("confirmed")):
                 op.params["names"] = cands
-                if cands[0] != name:
-                    op.summary = f"install {cands[0]} (as {name}: {'; '.join(av.get('evidence', []))})"
+                if cands != [name]:
+                    op.summary = f"install {', '.join(cands)} (as {name}: {'; '.join(av.get('evidence', []))})"
             elif status in ("other-name", "possible"):
                 op.status = "needs-review"
                 op.reason = f"maybe {' or '.join(cands[:4])} ({'; '.join(av.get('evidence', []))})"
