@@ -12,8 +12,23 @@ uv run sameish inspect          # human summary; hides machine-specific, generat
 uv run sameish inspect --all    # include hidden categories
 uv run sameish inspect --json   # versioned inventory (schema sameish.inventory/0)
 uv run sameish inspect --no-home  # skip home directory discovery
+uv run sameish compare HOST     # this machine vs an SSH host (nothing installed there)
+uv run sameish compare A.json B.json   # two saved inventories; 'local' means this machine
 uv run pytest                   # fixture tests (no live system access)
 ```
+
+## What `compare` does today
+
+Compares two inventories (this machine, a saved `inspect --json`, or an SSH host).
+For an SSH host, the stdlib-only package is zipped in memory, streamed over `ssh`
+stdin into a temp directory, run with the remote `python3` (>= 3.12), and deleted.
+Your normal OpenSSH config applies; agent forwarding is off.
+
+- **Home settings**: compared by content fingerprint per file. Matching settings
+  are counted, not listed; app defaults cancel out when both machines run the same
+  app. Settings that exist on only one machine are listed. Values are never shown.
+- **Stow packages** linked on one machine only, and **services** enabled on one only.
+- **Packages** only within the same distribution for now (Arch/Fedora matching is next).
 
 ## What `inspect` does today
 

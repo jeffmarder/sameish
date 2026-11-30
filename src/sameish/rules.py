@@ -30,7 +30,10 @@ class Rule:
     def matches(self, path: str, is_dir: bool = False) -> bool:
         p = self.pattern
         if p.endswith("/"):
-            return (path + "/").startswith(p) if is_dir else path.startswith(p)
+            candidate = path + "/" if is_dir else path
+            if any(ch in p for ch in "*?["):
+                return fnmatchcase(candidate, p + "*")
+            return candidate.startswith(p)
         if any(ch in p for ch in "*?["):
             return fnmatchcase(path, p)
         return path == p

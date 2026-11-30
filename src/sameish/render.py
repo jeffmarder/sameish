@@ -228,3 +228,78 @@ def render(inv: Inventory, show_all: bool = False, width: int | None = None) -> 
         for w in inv.warnings:
             out.extend(textwrap.wrap(w, width=width, initial_indent="  ! ", subsequent_indent="    "))
     return "\n".join(out) + "\n"
+
+
+def render_comparison(cmp, width: int | None = None) -> str:
+    width = width or min(shutil.get_terminal_size((100, 24)).columns, 120)
+    L, R = cmp.left["hostname"], cmp.right["hostname"]
+    out = [f"Sameish compare: {L} ({cmp.left['os_name']}) <-> {R} ({cmp.right['os_name']})"]
+
+    def section(title: str, body: list[str]) -> None:
+        if body:
+            out.append("")
+            out.append(title)
+            out.extend(body)
+
+    def short(ident: str) -> str:
+        return ident.removeprefix("~/.config/")
+
+    body = []
+    labels = [short(d.id) for d in cmp.differing]
+    w = min(max((len(x) for x in labels), default=0), 40)
+    for d, label in zip(cmp.differing, labels):
+        parts = []
+        if d.changed:
+            parts.append("differs" if d.changed == [""] else
+                         f"{len(d.changed)} file{'s' if len(d.changed) != 1 else ''} differ: "
+                         + textwrap.shorten(", ".join(d.changed), 60, placeholder=" …"))
+        if d.only_left:
+            parts.append(f"{len(d.only_left)} only on {L}")
+        if d.only_right:
+            parts.append(f"{len(d.only_right)} only on {R}")
+        if d.partial:
+            parts.append("partly compared")
+        body.append(f"  {label:<{w}}  {'; '.join(parts)}")
+    section(f"Settings on both machines that differ ({len(cmp.differing)})", body)
+
+    section(f"Settings only on {L} ({len(cmp.home_only_left)})",
+            _wrapped([short(i) for i in cmp.home_only_left], width, "  "))
+    section(f"Settings only on {R} ({len(cmp.home_only_right)})",
+            _wrapped([short(i) for i in cmp.home_only_right], width, "  "))
+    if cmp.home_same:
+        out.append("")
+        extra = f"; {cmp.home_same_partial} only partly compared" if cmp.home_same_partial else ""
+        out.append(f"Same on both: {cmp.home_same} settings (not listed{extra})")
+
+    body = []
+    if cmp.stow_only_left:
+        body.append(f"  linked only on {L}: {', '.join(cmp.stow_only_left)}")
+    if cmp.stow_only_right:
+        body.append(f"  linked only on {R}: {', '.join(cmp.stow_only_right)}")
+    section("Stow packages", body)
+
+    body = []
+    if cmp.services_only_left:
+        body.append(f"  only on {L}:")
+        body.extend(_wrapped(cmp.services_only_left, width, "    "))
+    if cmp.services_only_right:
+        body.append(f"  only on {R}:")
+        body.extend(_wrapped(cmp.services_only_right, width, "    "))
+    section("Services enabled", body)
+
+    if cmp.packages_only_left is not None:
+        body = []
+        if cmp.packages_only_left:
+            body.append(f"  only on {L} ({len(cmp.packages_only_left)}):")
+            body.extend(_wrapped(cmp.packages_only_left, width, "    "))
+        if cmp.packages_only_right:
+            body.append(f"  only on {R} ({len(cmp.packages_only_right)}):")
+            body.extend(_wrapped(cmp.packages_only_right, width, "    "))
+        section("Packages you chose", body)
+
+    if cmp.notes:
+        out.append("")
+        out.append("Notes")
+        for n in cmp.notes:
+            out.extend(textwrap.wrap(n, width=width, initial_indent="  - ", subsequent_indent="    "))
+    return "\n".join(out) + "\n"

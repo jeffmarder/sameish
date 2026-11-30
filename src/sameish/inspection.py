@@ -33,6 +33,7 @@ def inspect(
         if os_release
         else None,
         "architecture": machine or platform.machine(),
+        "hostname": platform.node() if machine is None else "fixture",
     }
     inv = Inventory(host=host, generator=f"sameish {__version__}")
 

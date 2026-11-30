@@ -47,12 +47,19 @@ def fake_home(tmp_path: Path) -> tuple[Path, Path]:
     (cfg / "helix").symlink_to("../.dotfiles/helix/.config/helix")  # folded directory link
     (cfg / "htop").mkdir()
     (cfg / "htop" / "htoprc").write_text("x")
+    (cfg / "htop" / "htop.log").write_text("noise")
+    (cfg / "htop" / "cache").mkdir()
+    (cfg / "htop" / "cache" / "blob").write_text("noise")
+    (cfg / "gtk-3.0" / "assets").mkdir(parents=True)
+    (cfg / "gtk-3.0" / "assets" / "a.svg").write_text("<svg/>")
+    (cfg / "gtk-3.0" / "settings.ini").write_text("[Settings]\n")
     (cfg / "kdeglobals").write_text("[General]\n")
     (cfg / "vivaldi" / "Default").mkdir(parents=True)
     (cfg / "vivaldi" / "Default" / "Cookies").write_text("x")
     (cfg / "vivaldi" / "Default" / "Preferences").write_text("{}")
     (cfg / "elsewhere").symlink_to("/opt/elsewhere")
     (cfg / "user-dirs.dirs").write_text("XDG_DESKTOP_DIR=x\n")
+    (cfg / "kwinoutputconfig.json").write_text("[]")
     return root, home
 
 
@@ -107,6 +114,7 @@ def test_exclusions(fake_home):
     assert rs["~/.bash_profile.bak"].classification == C.GENERATED
     assert rs["~/.cache"].classification == C.GENERATED
     assert rs["~/.config/user-dirs.dirs"].classification == C.GENERATED
+    assert rs["~/.config/kwinoutputconfig.json"].classification == C.MACHINE
     assert rs["~/.config/vivaldi"].classification == C.SENSITIVE
     assert rs["~/.config/vivaldi"].status == "app-profile"
     assert not any(i.startswith("~/.ssh/") for i in rs)
@@ -116,7 +124,8 @@ def test_unclassified_and_candidates(fake_home):
     root, home = fake_home
     rs = by_id(scan_home(home, root))
     assert rs["~/.config/htop"].classification == C.UNCLASSIFIED
-    assert rs["~/.config/htop"].attrs["files"] == 1
+    assert rs["~/.config/htop"].attrs["contents"].keys() == {"htoprc"}  # log and cache not fingerprinted
+    assert rs["~/.config/gtk-3.0"].attrs["contents"].keys() == {"settings.ini"}
     assert rs["~/.config/kdeglobals"].classification == C.UNCLASSIFIED
     assert rs["~/.config/elsewhere"].kind == "symlink"
     assert rs["~/.gitconfig"].classification == C.CANDIDATE
