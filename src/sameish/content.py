@@ -60,8 +60,18 @@ def redact(text: str) -> str:
     return "".join(out)
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def canonical_home_id(ident: str) -> bool:
+    """True for "~/a/b" with no empty, "." or ".." parts and no control characters, so the
+    string can't mean a different path than it looks like (e.g. "~/./.ssh")."""
+    return (isinstance(ident, str) and ident.startswith("~/") and not _CONTROL.search(ident)
+            and all(part not in ("", ".", "..") for part in ident[2:].split("/")))
+
+
 def _allowed(ident: str, is_dir: bool) -> None:
-    if not ident.startswith("~/") or any(part in ("..", "") for part in ident[2:].split("/")):
+    if not canonical_home_id(ident):
         raise ContentError(f"not a home setting id: {ident!r}")
     # Check as both file and directory: a path that doesn't exist yet has no type.
     for as_dir in {is_dir, True, False}:

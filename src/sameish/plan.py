@@ -19,6 +19,10 @@ PROTECTED_UNITS = re.compile(
     r"^(sshd?|ssh\.socket|sshd\.socket|NetworkManager.*|systemd-networkd.*|systemd-resolved.*|"
     r"wpa_supplicant.*|iwd|firewalld|ufw|nftables|iptables|tailscaled?|netbird.*|mullvad.*|"
     r"wg-quick@.*|openvpn.*|dhcpcd.*|connman.*)\.?(service|socket)?$")
+# Units that grant access or a shell; never enabled or disabled automatically.
+DANGEROUS_UNITS = re.compile(
+    r"^(debug-shell|rescue|emergency|getty@.*|serial-getty@.*|container-getty@.*|console-getty|"
+    r"cockpit.*|telnet.*|rsh.*|rlogin.*|vnc.*|x11vnc.*|xrdp.*)\.?(service|socket|target)?$")
 
 KIND_ORDER = ["package-install", "package-mark", "file-write", "file-delete", "keys-patch",
               "stow-link", "service-enable", "stow-unlink", "service-disable", "package-remove"]
@@ -283,6 +287,8 @@ def _plan_service(plan: Plan, item: Item, src: str) -> None:
                 privileged=scope == "system", destructive=True, params={"unit": unit, "scope": scope})
     if PROTECTED_UNITS.match(unit):
         op.status, op.reason = "blocked", "affects network or remote access; change it by hand"
+    elif DANGEROUS_UNITS.match(unit):
+        op.status, op.reason = "blocked", "grants a login or shell; change it by hand"
     elif not SAFE_NAME.match(unit):
         op.status, op.reason = "blocked", "unexpected unit name"
     plan.ops.append(op)
@@ -295,8 +301,16 @@ def _plan_stow(plan: Plan, item: Item, src: str, inv) -> None:
                      if r.get("status") == "stow-dir" and pkg in r.get("attrs", {}).get("linked_packages", [])),
                     "~/.dotfiles")
     if src == side:
-        plan.ops.append(Op(item.key, other(side), "stow-link", f"link Stow package {pkg} from {stow_dir}",
-                           params={"dir": stow_dir, "package": pkg}))
+        # Link from the destination's own Stow directory, never one named by the other machine.
+        dest = other(side)
+        own = next((r["id"] for r in inv[dest]["resources"]
+                    if r.get("status") == "stow-dir" and pkg in r.get("attrs", {}).get("unlinked_packages", [])), None)
+        op = Op(item.key, dest, "stow-link", f"link Stow package {pkg} from {own or stow_dir}",
+                params={"dir": own or stow_dir, "package": pkg})
+        if own is None:
+            op.status = "blocked"
+            op.reason = f"no Stow directory with a '{pkg}' package was found there"
+        plan.ops.append(op)
     else:
         plan.ops.append(Op(item.key, side, "stow-unlink", f"unlink Stow package {pkg}", destructive=True,
                            params={"dir": stow_dir, "package": pkg}))

@@ -1,11 +1,6 @@
 "use strict";
 // Sameish review UI. All machine data is inserted as text, never as HTML.
 
-const TOKEN = (() => {
-  const t = new URLSearchParams(location.search).get("t");
-  if (t) { sessionStorage.setItem("sameish-token", t); history.replaceState(null, "", "/" + location.hash); }
-  return t || sessionStorage.getItem("sameish-token") || "";
-})();
 
 const S = {
   session: null, view: "open", area: "all", search: "", selected: null,
@@ -35,7 +30,9 @@ const sideName = (side) => (side === "left" ? L() : R());
 const other = (side) => (side === "left" ? "right" : "left");
 
 async function api(path, body) {
-  const opts = { headers: { "X-Sameish-Token": TOKEN } };
+  // The session cookie (HttpOnly, SameSite=Strict) authenticates; X-Sameish proves the request
+  // comes from this page, since a cross-site page can't set custom headers.
+  const opts = { headers: { "X-Sameish": "1" }, credentials: "same-origin" };
   if (body !== undefined) {
     opts.method = "POST";
     opts.headers["Content-Type"] = "application/json";
@@ -518,6 +515,7 @@ function keyTable(entries) {
       ? (e.decision.source === S.session.left.machine_key ? "left" : "right") : null;
     const cell = (side) => {
       const v = e[side];
+      if (e.secret) return h("td", { class: `mono ${side}`, title: "Holds a secret; not copied key by key" }, v == null ? "not set" : v);
       return h("td", {
         class: `pick mono ${side}` + (v == null ? " absent" : "") + (chosen === side ? " chosen" : ""),
         tabindex: 0, title: `Use ${sideName(side)}'s value for this key`,

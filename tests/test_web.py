@@ -45,12 +45,76 @@ def call(url, body=None, token=TOKEN, ctype="application/json", host=None):
 
 
 def test_page_and_session(server):
-    status, body = call(f"{server}/?t={TOKEN}", token=None)
+    status, body = call(f"{server}/")
     assert status == 200 and b"sameish" in body and b"/*JS*/" not in body
+    assert b'<script nonce="' in body
     status, body = call(f"{server}/api/session")
     data = json.loads(body)
     assert status == 200 and data["left"]["hostname"] == "laptop"
     assert any(i["key"] == "home:~/.config/htop" for i in data["items"])
+
+
+def raw(url, method="GET", headers=None, body=None):
+    import http.client
+    from urllib.parse import urlparse
+    u = urlparse(url)
+    conn = http.client.HTTPConnection(u.hostname, u.port)
+    conn.request(method, u.path + (f"?{u.query}" if u.query else ""), body=body, headers=headers or {})
+    res = conn.getresponse()
+    out = (res.status, dict(res.getheaders()), res.read())
+    conn.close()
+    return out
+
+
+def test_one_time_launch_code_then_cookie(launch_server):
+    base, code = launch_server
+    status, headers, _ = raw(f"{base}/?t={code}")
+    assert status == 303 and headers["Location"] == "/"
+    cookie = headers["Set-Cookie"]
+    assert "HttpOnly" in cookie and "SameSite=Strict" in cookie
+    session = cookie.split(";")[0]
+    assert raw(f"{base}/?t={code}")[0] == 403  # a launch code works once
+    assert raw(f"{base}/api/session", headers={"Cookie": session})[0] == 200
+    assert raw(f"{base}/api/session")[0] == 403
+    assert raw(f"{base}/api/session", headers={"Cookie": "sameish_session=wrong"})[0] == 403
+    # POSTs need the page's header as well as the cookie (no cross-site form or fetch can set it).
+    body = json.dumps({"action": "ignore", "items": []})
+    ct = {"Content-Type": "application/json"}
+    assert raw(f"{base}/api/decide", "POST", {"Cookie": session, **ct}, body)[0] == 403
+    assert raw(f"{base}/api/decide", "POST", {"Cookie": session, "X-Sameish": "1", **ct}, body)[0] == 200
+
+
+def test_launch_form_post(launch_server):
+    base, code = launch_server
+    form = {"Content-Type": "application/x-www-form-urlencoded"}
+    status, headers, _ = raw(f"{base}/launch", "POST", form, f"t={code}")
+    assert status == 303 and "sameish_session=" in headers["Set-Cookie"]
+    assert raw(f"{base}/launch", "POST", form, f"t={code}")[0] == 403
+
+
+def test_malformed_requests(server):
+    hdr = {"X-Sameish-Token": TOKEN, "Content-Type": "application/json"}
+    assert raw(f"{server}/api/decide", "POST", {**hdr, "Content-Length": "-1"}, None)[0] == 400
+    assert raw(f"{server}/api/decide", "POST", hdr, "[1, 2]")[0] == 400
+    assert raw(f"{server}/api/session", headers={"X-Sameish-Token": "tökén"})[0] == 403
+
+
+@pytest.fixture
+def launch_server(tmp_path, monkeypatch):
+    from sameish.web.server import Launch
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    left, right = copy.deepcopy(LEFT), copy.deepcopy(RIGHT)
+    left["host"]["machine_key"], right["host"]["machine_key"] = "aaaa", "bbbb"
+    inv = {"L": left, "R": right}
+    app = App("L", "R", loader=lambda spec: copy.deepcopy(inv[spec]))
+    launch = Launch()
+    port_ref = [0]
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, "session-secret", port_ref, launch))
+    port_ref[0] = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{port_ref[0]}", launch.new()
+    httpd.shutdown()
+    httpd.server_close()
 
 
 def test_requires_token_and_local_host(server):

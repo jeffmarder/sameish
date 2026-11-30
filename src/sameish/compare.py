@@ -24,7 +24,33 @@ class InventoryError(ValueError):
     pass
 
 
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+MAX_DEPTH = 24
+
+
+def _check_strings(value: Any, label: str, depth: int = 0) -> None:
+    """Reject control characters (terminal escapes) and absurd nesting anywhere in peer data."""
+    if depth > MAX_DEPTH:
+        raise InventoryError(f"{label}: data nested too deeply")
+    if isinstance(value, str):
+        if _CONTROL.search(value):
+            raise InventoryError(f"{label}: control characters in {value[:40]!r}")
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            _check_strings(k, label, depth + 1)
+            _check_strings(v, label, depth + 1)
+    elif isinstance(value, list):
+        for v in value:
+            _check_strings(v, label, depth + 1)
+
+
+def _str_map(value: Any) -> bool:
+    return isinstance(value, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in value.items())
+
+
 def validate(inv: Any, label: str) -> dict[str, Any]:
+    from .content import canonical_home_id
+
     if not isinstance(inv, dict):
         raise InventoryError(f"{label}: not an inventory object")
     schema = inv.get("schema")
@@ -42,6 +68,28 @@ def validate(inv: Any, label: str) -> dict[str, Any]:
             raise InventoryError(f"{label}: malformed attrs for {r.get('id')}")
     if not isinstance(inv.get("host"), dict):
         raise InventoryError(f"{label}: missing host")
+    _check_strings(inv, label)
+    for r in resources:
+        attrs = r.get("attrs", {})
+        if r.get("scope") == "user" and r["kind"] != "managed-link" and not canonical_home_id(r["id"]):
+            raise InventoryError(f"{label}: unexpected home path {r['id']!r}")
+        for key in ("contents", "managed_files"):
+            if key in attrs and attrs[key] is not None and not _str_map(attrs[key]):
+                raise InventoryError(f"{label}: malformed {key} for {r['id']}")
+        for key in ("fingerprint", "target"):
+            if attrs.get(key) is not None and not isinstance(attrs[key], str):
+                raise InventoryError(f"{label}: malformed {key} for {r['id']}")
+        for name, ident in (attrs.get("managed_files") or {}).items():
+            if not canonical_home_id(ident) or ("/" + name).find("/..") >= 0:
+                raise InventoryError(f"{label}: unexpected Stow path {ident!r}")
+        managed = attrs.get("managed")
+        if managed is not None and (not isinstance(managed, dict) or not canonical_home_id(managed.get("source", ""))):
+            raise InventoryError(f"{label}: malformed Stow info for {r['id']}")
+    index = inv.get("package_index", {})
+    if not isinstance(index, dict) or not all(
+            isinstance(e, dict) and all(isinstance(e.get(k, []), list) for k in ("bins", "apps"))
+            for e in index.values()):
+        raise InventoryError(f"{label}: malformed package index")
     return inv
 
 
@@ -257,6 +305,11 @@ def _areas(inv: dict[str, Any]) -> set[str]:
 
 def compare(left: dict[str, Any], right: dict[str, Any], equivalences=None) -> Comparison:
     cmp = Comparison(_host_label(left), _host_label(right))
+    if cmp.left["machine_key"] == cmp.right["machine_key"]:
+        # Decisions follow machine identity; with one identity for two machines, "use this
+        # machine's version" could silently run in the opposite direction.
+        raise InventoryError("both machines report the same identity (/etc/machine-id); cloned machines "
+                             "must get their own machine-id before Sameish can tell them apart")
     al, ar = _areas(left), _areas(right)
     both = al & ar
     for label, inv in ((cmp.left["hostname"], left), (cmp.right["hostname"], right)):

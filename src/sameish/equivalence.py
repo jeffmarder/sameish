@@ -40,11 +40,8 @@ class Equivalences:
         return cls(path, [r for r in records if _valid(r)])
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"schema": SCHEMA, "records": self.records}, indent=2, sort_keys=True))
-        os.chmod(tmp, 0o600)
-        tmp.replace(self.path)
+        from .session import write_private
+        write_private(self.path, json.dumps({"schema": SCHEMA, "records": self.records}, indent=2, sort_keys=True))
 
     def lookup(self, family: str, name: str, other_family: str) -> list[str] | None:
         """Confirmed counterparts of family:name in other_family, or None if none confirmed."""

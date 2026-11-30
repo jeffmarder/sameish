@@ -230,6 +230,11 @@ def _apply_keys(op: Op, plan: Plan, machines, dest, echo, outcomes) -> bool:
             outcomes.append(Outcome(op, False, f"{key} changed since you decided (or holds a secret)"))
             echo(f"✗ {op.summary}: {key} changed since you decided; review it again")
             return False
+        if shown[src].get(key) != real[src].get(key):
+            # The value was redacted when you chose it; you never saw what would be copied.
+            outcomes.append(Outcome(op, False, f"{key} holds a secret; it isn't copied key by key"))
+            echo(f"✗ {op.summary}: {key} holds a secret; copy the whole file if you really mean to")
+            return False
         values[key] = real[src].get(key)
     patched = set_keys(text[dest], values)
     # A Stow-managed file is written at its source, never through the link.

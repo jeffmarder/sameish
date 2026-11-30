@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlparse
 from ..availability import enrich
 from ..compare import compare
 from ..equivalence import Equivalences, family_of
-from ..content import compare_setting
+from ..content import REDACTED, compare_setting
 from ..session import (
     DecisionStore, Item, annotate_drift, apply_decisions, build_items, record_agreement, save_last_session,
 )
@@ -119,6 +119,7 @@ class App:
             for f in files:
                 for e in f.get("entries", []):
                     e["sub_key"] = f"{item.key}#{f['name']}::{e['key']}"
+                    e["secret"] = any(REDACTED in str(e.get(side) or "") for side in ("left", "right"))
                     e["fingerprint"] = _fp({mk[0]: e["left"], mk[1]: e["right"]})
                     d = self.store.decisions.get(e["sub_key"])
                     e["decision"] = d if d and d.get("fingerprint") == e["fingerprint"] else None
@@ -289,17 +290,46 @@ class App:
         return {"done": done}
 
 
-def make_handler(app: App, token: str, port_ref: list[int]):
-    page = None
+COOKIE = "sameish_session"
 
-    def render_page() -> bytes:
-        nonlocal page
-        if page is None:
+
+class Launch:
+    """One-time launch codes, exchanged for the session cookie on first use. The session secret
+    itself never appears in a URL, a process argument or browser history."""
+
+    def __init__(self) -> None:
+        self.codes: set[str] = set()
+        self.lock = threading.Lock()
+
+    def new(self) -> str:
+        code = secrets.token_urlsafe(24)
+        with self.lock:
+            self.codes.add(code)
+        return code
+
+    def use(self, code: str) -> bool:
+        with self.lock:
+            for known in list(self.codes):
+                if hmac.compare_digest(known.encode(), code.encode("utf-8", "replace")):
+                    self.codes.discard(known)
+                    return True
+        return False
+
+
+def make_handler(app: App, token: str, port_ref: list[int], launch: Launch | None = None):
+    launch = launch or Launch()
+    template = None
+
+    def render_page(nonce: str) -> bytes:
+        nonlocal template
+        if template is None:
             html = (ASSETS / "index.html").read_text()
             html = html.replace("/*CSS*/", (ASSETS / "app.css").read_text())
-            html = html.replace("/*JS*/", (ASSETS / "app.js").read_text())
-            page = html.encode()
-        return page
+            template = html.replace("/*JS*/", (ASSETS / "app.js").read_text())
+        return template.replace("<script>", f'<script nonce="{nonce}">', 1).encode()
+
+    def same(a: str, b: str) -> bool:
+        return hmac.compare_digest(a.encode("utf-8", "replace"), b.encode("utf-8", "replace"))
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "sameish"
@@ -311,22 +341,51 @@ def make_handler(app: App, token: str, port_ref: list[int]):
             host = self.headers.get("Host", "")
             return host in (f"127.0.0.1:{port_ref[0]}", f"localhost:{port_ref[0]}")
 
-        def _token_ok(self, query: dict[str, list[str]]) -> bool:
-            given = self.headers.get("X-Sameish-Token") or (query.get("t") or [""])[0]
-            return hmac.compare_digest(given, token)
+        def _authenticated(self) -> bool:
+            from http.cookies import CookieError, SimpleCookie
+            header = self.headers.get("X-Sameish-Token")
+            if header is not None:
+                return same(header, token)
+            try:
+                jar = SimpleCookie(self.headers.get("Cookie", ""))
+            except CookieError:
+                return False
+            return COOKIE in jar and same(jar[COOKIE].value, token)
 
-        def _send(self, status: int, body: bytes, ctype: str) -> None:
+        def _start_session(self) -> None:
+            """Exchange a valid launch code for the session cookie, then load the page."""
+            self.send_response(HTTPStatus.SEE_OTHER)
+            self.send_header("Location", "/")
+            self.send_header("Set-Cookie", f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def _send(self, status: int, body: bytes, ctype: str, nonce: str | None = None) -> None:
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
+            script = f"'nonce-{nonce}'" if nonce else "'none'"
             self.send_header("Content-Security-Policy",
-                             "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                             "connect-src 'self'; img-src data:")
+                             f"default-src 'none'; script-src {script}; style-src 'unsafe-inline'; "
+                             "connect-src 'self'; img-src data:; form-action 'none'; frame-ancestors 'none'; "
+                             "base-uri 'none'")
             self.end_headers()
             self.wfile.write(body)
+
+        def _read_body(self) -> bytes | None:
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return None
+            if length < 0 or length > 1_000_000:
+                return None
+            return self.rfile.read(length)
 
         def _json(self, status: int, obj: Any) -> None:
             self._send(status, json.dumps(obj).encode(), "application/json")
@@ -334,11 +393,20 @@ def make_handler(app: App, token: str, port_ref: list[int]):
         def do_GET(self) -> None:
             url = urlparse(self.path)
             query = parse_qs(url.query)
-            if not self._host_ok() or not self._token_ok(query):
+            if not self._host_ok():
                 return self._send(HTTPStatus.FORBIDDEN, b"forbidden", "text/plain")
+            if url.path == "/" and "t" in query:
+                if launch.use(query["t"][0]):
+                    return self._start_session()
+                return self._send(HTTPStatus.FORBIDDEN, b"This link has already been used or is not valid. "
+                                  b"Start sameish ui again for a new one.", "text/plain; charset=utf-8")
+            if not self._authenticated():
+                return self._send(HTTPStatus.FORBIDDEN, b"Open sameish from the link it printed "
+                                  b"(each link works once).", "text/plain; charset=utf-8")
             try:
                 if url.path == "/":
-                    return self._send(HTTPStatus.OK, render_page(), "text/html; charset=utf-8")
+                    nonce = secrets.token_urlsafe(16)
+                    return self._send(HTTPStatus.OK, render_page(nonce), "text/html; charset=utf-8", nonce)
                 if url.path == "/api/session":
                     return self._json(HTTPStatus.OK, app.session())
                 if url.path == "/api/item":
@@ -358,14 +426,29 @@ def make_handler(app: App, token: str, port_ref: list[int]):
 
         def do_POST(self) -> None:
             url = urlparse(self.path)
-            if not self._host_ok() or not self._token_ok({}):
+            if not self._host_ok():
+                return self._send(HTTPStatus.FORBIDDEN, b"forbidden", "text/plain")
+            if url.path == "/launch":
+                # From the private launch page: a form post carrying a one-time code.
+                body = self._read_body()
+                code = (parse_qs((body or b"").decode("utf-8", "replace")).get("t") or [""])[0]
+                if launch.use(code):
+                    return self._start_session()
+                return self._send(HTTPStatus.FORBIDDEN, b"This launch code has already been used.", "text/plain")
+            # API calls need the session, a header no cross-site page can send, and JSON.
+            if not self._authenticated() or (self.headers.get("X-Sameish") != "1" and \
+                    self.headers.get("X-Sameish-Token") is None):
                 return self._send(HTTPStatus.FORBIDDEN, b"forbidden", "text/plain")
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 return self._send(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, b"json only", "text/plain")
-            length = min(int(self.headers.get("Content-Length") or 0), 1_000_000)
+            body = self._read_body()
+            if body is None:
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad request size"})
             try:
-                payload = json.loads(self.rfile.read(length) or b"{}")
-            except ValueError:
+                payload = json.loads(body or b"{}")
+                if not isinstance(payload, dict):
+                    raise ValueError("expected an object")
+            except (ValueError, RecursionError):
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad json"})
             try:
                 if url.path == "/api/decide":
@@ -392,21 +475,46 @@ def make_handler(app: App, token: str, port_ref: list[int]):
     return Handler
 
 
+def _launch_page(port: int, code: str) -> Path:
+    """A private (0600) page that posts a one-time launch code, so neither the code nor the
+    session secret ends up in the browser's process arguments or history."""
+    import os
+    import tempfile
+
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    fd, name = tempfile.mkstemp(prefix="sameish-", suffix=".html",
+                                dir=runtime if runtime and os.path.isdir(runtime) else None)
+    with os.fdopen(fd, "w") as f:  # mkstemp creates the file 0600
+        f.write(
+            "<!doctype html><meta charset=utf-8><title>sameish</title>"
+            f'<form id=f method=post action="http://127.0.0.1:{port}/launch">'
+            f'<input type=hidden name=t value="{code}"><noscript><button>Open sameish</button></noscript></form>'
+            "<script>document.getElementById('f').submit()</script>")
+    return Path(name)
+
+
 def _run_server(app: App, open_browser: bool, port: int, banner: str = "") -> int:
-    token = secrets.token_urlsafe(24)
+    token = secrets.token_urlsafe(32)
+    launch = Launch()
     port_ref = [0]
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app, token, port_ref))
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app, token, port_ref, launch))
     port_ref[0] = httpd.server_address[1]
-    url = f"http://127.0.0.1:{port_ref[0]}/?t={token}"
-    print(f"sameish: {banner}review at {url}\n(press Ctrl-C to stop)", file=sys.stderr)
+    page = None
     if open_browser:
-        webbrowser.open(url)
+        page = _launch_page(port_ref[0], launch.new())
+        print(f"sameish: {banner}opening your browser (press Ctrl-C to stop)", file=sys.stderr)
+        webbrowser.open(page.as_uri())
+    else:
+        url = f"http://127.0.0.1:{port_ref[0]}/?t={launch.new()}"
+        print(f"sameish: {banner}review at {url}\n(the link works once; press Ctrl-C to stop)", file=sys.stderr)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         httpd.server_close()
+        if page is not None:
+            page.unlink(missing_ok=True)
     return 0
 
 

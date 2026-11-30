@@ -138,8 +138,22 @@ def state_dir() -> Path:
 
 
 def _ensure_dir(path: Path) -> Path:
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    """Create Sameish's state directories with mode 0700 (every level Sameish owns)."""
+    for d in [*reversed(path.parents), path]:
+        if not d.exists():
+            d.mkdir(mode=0o700)
+    os.chmod(path, 0o700)
     return path
+
+
+def write_private(path: Path, text: str) -> None:
+    """Atomically write a file that is 0600 from the moment it exists."""
+    _ensure_dir(path.parent)
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
 
 
 def pair_key(a: str, b: str) -> str:
@@ -166,11 +180,8 @@ class DecisionStore:
         return cls(path, data)
 
     def save(self) -> None:
-        _ensure_dir(self.path.parent)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, indent=2, sort_keys=True))
-        os.chmod(tmp, 0o600)
-        tmp.replace(self.path)
+        _ensure_dir(self.path.parent.parent)
+        write_private(self.path, json.dumps(self.data, indent=2, sort_keys=True))
 
     @property
     def decisions(self) -> dict[str, dict[str, Any]]:
@@ -209,11 +220,8 @@ def apply_decisions(items: list[Item], store: DecisionStore) -> None:
 
 def save_last_session(cmp: Comparison, items: list[Item], base: Path | None = None) -> Path:
     path = _ensure_dir(base or state_dir()) / "last-session.json"
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"schema": "sameish.session/0", "left": cmp.left, "right": cmp.right,
-                               "items": [i.to_dict() for i in items]}, indent=1))
-    os.chmod(tmp, 0o600)
-    tmp.replace(path)
+    write_private(path, json.dumps({"schema": "sameish.session/0", "left": cmp.left, "right": cmp.right,
+                                    "items": [i.to_dict() for i in items]}, indent=1))
     return path
 
 

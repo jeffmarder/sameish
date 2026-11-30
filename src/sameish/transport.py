@@ -20,6 +20,9 @@ from typing import Any
 
 PACKAGE_DIR = Path(__file__).parent
 MAX_OUTPUT = 64 * 1024 * 1024
+MAX_ERROR_OUTPUT = 256 * 1024
+# No agent, X11 or port forwarding and no local commands, whatever the user's ssh config says.
+SSH_HARDENING = ["-x", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no"]
 
 
 
@@ -56,6 +59,49 @@ def build_zipapp(payload: bytes | None = None) -> bytes:
     return buf.getvalue()
 
 
+def _run_capped(argv: list[str], data: bytes, timeout: float) -> tuple[int, bytes | None, bytes]:
+    """Run argv feeding data on stdin; read at most MAX_OUTPUT bytes of stdout (None if the peer
+    sends more) and MAX_ERROR_OUTPUT of stderr, without buffering unbounded output first."""
+    import threading
+
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out = bytearray()
+    err = bytearray()
+    too_big = threading.Event()
+
+    def feed() -> None:
+        try:
+            proc.stdin.write(data)
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+
+    def drain(stream, buf: bytearray, cap: int, flag: threading.Event | None) -> None:
+        while chunk := stream.read(65536):
+            if len(buf) + len(chunk) > cap:
+                buf.extend(chunk[: cap - len(buf)])
+                if flag is not None:
+                    flag.set()
+                    proc.kill()
+                    return
+                continue
+            buf.extend(chunk)
+
+    threads = [threading.Thread(target=feed, daemon=True),
+               threading.Thread(target=drain, args=(proc.stdout, out, MAX_OUTPUT, too_big), daemon=True),
+               threading.Thread(target=drain, args=(proc.stderr, err, MAX_ERROR_OUTPUT, None), daemon=True)]
+    for t in threads:
+        t.start()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        raise
+    for t in threads:
+        t.join(timeout=5)
+    return proc.returncode, (None if too_big.is_set() else bytes(out)), bytes(err)
+
+
 def valid_host(host: str) -> bool:
     return bool(_HOST.match(host)) and not host.startswith("-")
 
@@ -65,29 +111,31 @@ def run_remote(host: str, args: list[str], ssh: str = "ssh", timeout: float = 60
     if not valid_host(host):
         raise TransportError(f"not a valid SSH destination: {host!r}")
     # Prompts (passphrases, unknown host keys) go to the terminal as usual; stdin carries the payload.
-    argv = [ssh, "-T", "-o", "ForwardAgent=no", "--", host, remote_command(args)]
+    argv = [ssh, "-T", *SSH_HARDENING, "--", host, remote_command(args)]
     try:
-        proc = subprocess.run(argv, input=build_zipapp(payload), capture_output=True, timeout=timeout, check=False)
+        returncode, stdout, stderr_bytes = _run_capped(argv, build_zipapp(payload), timeout)
     except FileNotFoundError:
         raise TransportError(f"{ssh} not found") from None
     except subprocess.TimeoutExpired:
         raise TransportError(f"{host}: no result after {timeout:g}s") from None
-    stderr = proc.stderr.decode(errors="replace").strip()
-    if proc.returncode == 255:
+    if stdout is None:
+        raise TransportError(f"{host}: output larger than {MAX_OUTPUT} bytes")
+    stderr = stderr_bytes.decode(errors="replace").strip()
+    if returncode == 255:
         raise TransportError(f"{host}: ssh failed: {stderr or 'connection error'}")
-    if proc.returncode != 0:
+    if returncode != 0:
         hint = ""
         if any(s in stderr for s in ("SyntaxError", "ImportError", "python3: not found", "command not found")):
             hint = " (Sameish needs python3 >= 3.12 on the remote machine)"
-        raise TransportError(f"{host}: remote Sameish failed (exit {proc.returncode}){hint}: {stderr[-500:]}")
-    if len(proc.stdout) > MAX_OUTPUT:
-        raise TransportError(f"{host}: output larger than {MAX_OUTPUT} bytes")
-    return proc.stdout
+        raise TransportError(f"{host}: remote Sameish failed (exit {returncode}){hint}: {stderr[-500:]}")
+    return stdout
 
 
 def remote_inspect(host: str, ssh: str = "ssh", timeout: float = 600.0) -> dict[str, Any]:
     out = run_remote(host, ["inspect", "--json"], ssh, timeout)
     try:
         return json.loads(out)
+    except RecursionError:
+        raise TransportError(f"{host}: output nested too deeply") from None
     except ValueError as exc:
         raise TransportError(f"{host}: output is not an inventory: {exc}") from None

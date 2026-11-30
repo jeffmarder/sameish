@@ -139,8 +139,15 @@ covers the rest: package-manager tooling, generated files, and where secrets liv
 - **Removals are opt-in.** Removing packages, files or services needs an explicit flag.
 - **Connectivity is protected.** Units that could cut you off (sshd, NetworkManager,
   firewalls, VPNs) are never changed automatically.
-- **Plain SSH.** Your normal OpenSSH config, keys and host verification. No agent
-  forwarding, no daemon, no server, no account, no telemetry.
+- **Plain SSH.** Your normal OpenSSH config, keys and host verification. No agent, X11
+  or port forwarding, no daemon, no server, no account, no telemetry. Everything a peer
+  sends back is treated as untrusted and validated.
+- **A private UI.** The browser page is served to your machine only. It's opened with a
+  one-time code that's never put in a URL or a process argument, and runs on an
+  HttpOnly, SameSite cookie with CSRF protection and a strict Content-Security-Policy.
+- **Only reconcile machines you trust.** Config files and shell rc files can run code.
+  Copying a setting from another machine means trusting that machine, just as copying
+  the file by hand would.
 
 Sameish keeps its own state (decisions, the last agreed state, confirmed equivalences,
 backups) in `~/.local/state/sameish/`.

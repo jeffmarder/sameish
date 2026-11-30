@@ -337,3 +337,22 @@ def test_ui_plan_and_apply_flow(world):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_redacted_values_are_not_copied_key_by_key(world):
+    from sameish.content import compare_setting, read_setting
+    from sameish.web.server import _fp
+
+    (world["left"][1] / ".config" / "app.conf").write_text("theme=dark\napi_token=s3cr3t\n")
+    (world["right"][1] / ".config" / "app.conf").write_text("theme=light\n")
+    cmp, *_ = session(world)
+    (f,) = compare_setting(read_setting("~/.config/app.conf", world["left"][1]),
+                           read_setting("~/.config/app.conf", world["right"][1]))
+    e = next(x for x in f["entries"] if x["key"] == "api_token")
+    assert e["left"] == "«redacted»"
+    fp = _fp({cmp.left["machine_key"]: e["left"], cmp.right["machine_key"]: e["right"]})
+    decide(world, "home:~/.config/app.conf#::api_token", "use", "left", fingerprint=fp)
+    plan, machines = plan_for(world)
+    outcomes = apply_plan(plan, machines, echo=lambda s: None)
+    assert not outcomes[0].ok and "secret" in outcomes[0].message
+    assert "s3cr3t" not in (world["right"][1] / ".config" / "app.conf").read_text()

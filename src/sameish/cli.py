@@ -9,7 +9,25 @@ import sys
 from . import __version__
 
 
+class _TerminalSafe:
+    """Escapes control characters (except newline and tab) in everything Sameish prints, so
+    text that came from another machine can't rewrite the terminal (e.g. hide plan lines)."""
+
+    def __init__(self, stream) -> None:
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        import re
+        return self._stream.write(re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]",
+                                         lambda m: repr(m.group(0))[1:-1], text))
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
 def main(argv: list[str] | None = None) -> int:
+    if not isinstance(sys.stdout, _TerminalSafe):
+        sys.stdout, sys.stderr = _TerminalSafe(sys.stdout), _TerminalSafe(sys.stderr)
     parser = argparse.ArgumentParser(
         prog="sameish",
         description="Discover what makes a Linux machine yours, and keep machines same-ish.",
@@ -155,7 +173,10 @@ def _load_side(spec: str) -> dict:
     if spec == "local":
         data = inspect(LocalRunner(), home=Path.home()).to_dict()
     elif Path(spec).is_file():
-        data = json.loads(Path(spec).read_text())
+        try:
+            data = json.loads(Path(spec).read_text())
+        except RecursionError:
+            raise ValueError(f"{spec}: data nested too deeply") from None
     else:
         print(f"sameish: inspecting {spec} over SSH...", file=sys.stderr)
         data = remote_inspect(spec)

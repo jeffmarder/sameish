@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .content import ContentError, _allowed
+from .transport import SSH_HARDENING
 from .homescan import DIGEST_SIZE_LIMIT, HOME_RULES
 from .model import Classification
 from .osinfo import is_arch_like, is_fedora_like, read_os_release
@@ -32,7 +33,8 @@ C = Classification
 RAW_FILE_LIMIT = 4 * 1024 * 1024
 RAW_TOTAL_LIMIT = 32 * 1024 * 1024
 # Package, unit and Stow package names; never starting with "-" so they can't be read as options.
-SAFE_NAME = re.compile(r"^[A-Za-z0-9@._+][A-Za-z0-9@._+:-]*$")
+SAFE_NAME = re.compile(r"^[A-Za-z0-9@_+][A-Za-z0-9@._+:-]*$")
+PRIVATE_KEY = re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 
 
 def fingerprint_bytes(data: bytes) -> str:
@@ -60,7 +62,29 @@ def _excluded(ident: str, is_dir: bool) -> bool:
 
 
 def _safe_rel(rel: str) -> bool:
-    return rel == "" or all(p not in ("", ".", "..") for p in rel.split("/"))
+    return rel == "" or (all(p not in ("", ".", "..") for p in rel.split("/"))
+                         and not re.search(r"[\x00-\x1f\x7f-\x9f]", rel))
+
+
+def _file_mode(requested: Any, existing: os.stat_result | None) -> int:
+    """Keep an existing file's mode. New files never get setuid/setgid/sticky or group/other
+    write bits from a peer, and are always owner read/write."""
+    if existing is not None:
+        return stat.S_IMODE(existing.st_mode)
+    try:
+        mode = int(requested) if requested is not None else 0o644
+    except (TypeError, ValueError):
+        mode = 0o644
+    return (mode & 0o755) | 0o600
+
+
+def private_dir(path: Path, top: Path) -> None:
+    """Create path (and its parents below top) with mode 0700."""
+    for d in [*reversed(path.relative_to(top).parents), path.relative_to(top)]:
+        full = top / d
+        if not full.exists():
+            full.mkdir(mode=0o700)
+            os.chmod(full, 0o700)
 
 
 def _no_symlink_parents(home: Path, path: Path) -> bool:
@@ -101,6 +125,9 @@ def read_raw(ids: list[str], home: Path) -> dict[str, Any]:
                 if total > RAW_TOTAL_LIMIT:
                     raise ContentError(f"{ident}: more than {RAW_TOTAL_LIMIT} bytes")
                 data = p.read_bytes()
+                if PRIVATE_KEY.search(data):
+                    files[rel] = {"skipped": "contains a private key; never copied"}
+                    continue
                 files[rel] = {"b64": base64.b64encode(data).decode(), "mode": stat.S_IMODE(pst.st_mode),
                               "fp": fingerprint_bytes(data), "path": source or (f"{ident}/{rel}" if rel else ident)}
             out[ident] = {"kind": "dir" if is_dir else "file", "files": files}
@@ -131,9 +158,11 @@ def write_files(ops: list[dict[str, Any]], home: Path, backup_root: Path) -> lis
                 raise ContentError("invalid path")
             _allowed(ident, rel != "")
             full = f"{ident}/{rel}" if rel else ident
-            if rel and _excluded(full, False):
+            if rel and (_excluded(full, False) or _excluded(full, True)):
                 raise ContentError(f"{full}: excluded path")
             path = home / full[2:]
+            if os.path.normpath(path) != str(path) or not str(path).startswith(str(home) + "/"):
+                raise ContentError(f"{full}: not a plain path inside home")
             if not _no_symlink_parents(home, path):
                 raise ContentError(f"{full}: a parent directory is a symlink (Stow-managed?); not touched")
             current = _fingerprint_path(path)
@@ -141,10 +170,13 @@ def write_files(ops: list[dict[str, Any]], home: Path, backup_root: Path) -> lis
                 raise ContentError(f"{full} is a symlink (Stow-managed?); change it at its source")
             if current != op.get("expect"):
                 raise ContentError(f"{full} changed since the plan was made; compare again")
+            existing = os.lstat(path) if current is not None else None
             if current is not None:
                 backup = backup_root / full[2:]
-                backup.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                backup_root.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                private_dir(backup.parent, backup_root.parent)
                 shutil.copy2(path, backup)
+                os.chmod(backup, 0o600)
                 res["backup"] = str(backup)
             if op.get("action") == "delete":
                 if current is not None:
@@ -159,7 +191,7 @@ def write_files(ops: list[dict[str, Any]], home: Path, backup_root: Path) -> lis
                     os.fsync(fd)
                 finally:
                     os.close(fd)
-                os.chmod(tmp, int(op.get("mode") or 0o644) & 0o7777)
+                os.chmod(tmp, _file_mode(op.get("mode"), existing))
                 os.replace(tmp, path)
             else:
                 raise ContentError(f"unknown action {op.get('action')!r}")
@@ -308,8 +340,10 @@ class RemoteMachine(Machine):
         out = run_remote(self.host, ["_machine"], payload=json.dumps(request).encode(), timeout=900)
         try:
             data = json.loads(out)
-        except ValueError:
+        except (ValueError, RecursionError):
             raise TransportError(f"{self.host}: bad helper output") from None
+        if not isinstance(data, dict) or ("result" not in data and not data.get("error")):
+            raise TransportError(f"{self.host}: bad helper output")
         if isinstance(data, dict) and data.get("error"):
             raise TransportError(f"{self.host}: {data['error']}")
         return data["result"]
@@ -327,7 +361,7 @@ class RemoteMachine(Machine):
         cmd = (["sudo", "--"] if privileged else []) + argv
         # -t: a terminal for sudo's password prompt. The command string is built only from
         # validated names and quoted for the remote shell.
-        return subprocess.run(["ssh", "-t", "-o", "ForwardAgent=no", "--", self.host,
+        return subprocess.run(["ssh", "-t", *SSH_HARDENING, "--", self.host,
                                " ".join(shlex.quote(a) for a in cmd)], check=False).returncode
 
     def home_path(self, rel):
@@ -335,10 +369,14 @@ class RemoteMachine(Machine):
         return rel or "."
 
     def read_setting(self, ident):
+        from .compare import InventoryError
         from .transport import TransportError, run_remote
         try:
-            return json.loads(run_remote(self.host, ["content", ident], timeout=120))
-        except (TransportError, ValueError) as exc:
+            data = json.loads(run_remote(self.host, ["content", ident], timeout=120))
+            if not isinstance(data, dict):
+                raise ValueError("unexpected content reply")
+            return data
+        except (TransportError, ValueError, RecursionError, InventoryError) as exc:
             return {"id": ident, "error": str(exc)}
 
 
