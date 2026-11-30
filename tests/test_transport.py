@@ -53,3 +53,15 @@ def test_host_validation():
     assert not valid_host("")
     with pytest.raises(TransportError):
         run_remote("-oProxyCommand=x", ["--version"])
+
+
+def test_helper_request_travels_inside_the_archive(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".config").mkdir()
+    (tmp_path / ".config" / "app.conf").write_text("a=1\n")
+    request = {"op": "read_raw", "ids": ["~/.config/app.conf", "~/.ssh"]}
+    out = json.loads(run_remote("peer", ["_machine"], ssh=fake_ssh(tmp_path), payload=json.dumps(request).encode()))
+    files = out["result"]["~/.config/app.conf"]["files"]
+    assert files[""]["fp"].startswith("sha256:")
+    assert out["result"]["~/.ssh"]["kind"] == "error"  # excluded, never read

@@ -1,0 +1,308 @@
+"""From decisions to concrete operations: what would run where, and whether it can.
+
+Only "use" decisions that still match the machines (view "planned") and
+key-level decisions become operations. Destination facts come from read-only
+probes on that machine. Nothing here changes anything.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from .machine import SAFE_NAME, Machine
+from .session import Item
+
+# Units whose change could cut the connection to a machine; never changed automatically.
+PROTECTED_UNITS = re.compile(
+    r"^(sshd?|ssh\.socket|sshd\.socket|NetworkManager.*|systemd-networkd.*|systemd-resolved.*|"
+    r"wpa_supplicant.*|iwd|firewalld|ufw|nftables|iptables|tailscaled?|netbird.*|mullvad.*|"
+    r"wg-quick@.*|openvpn.*|dhcpcd.*|connman.*)\.?(service|socket)?$")
+
+KIND_ORDER = ["package-install", "package-mark", "file-write", "file-delete", "keys-patch",
+              "stow-link", "service-enable", "stow-unlink", "service-disable", "package-remove"]
+
+
+@dataclass
+class Op:
+    item: str
+    target: str  # "left" or "right": the machine where it runs
+    kind: str
+    summary: str
+    status: str = "ready"  # ready, blocked, needs-review, unsupported
+    reason: str = ""
+    privileged: bool = False
+    destructive: bool = False
+    params: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class Plan:
+    left: dict[str, Any]
+    right: dict[str, Any]
+    ops: list[Op] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"schema": "sameish.plan/0", "left": self.left, "right": self.right,
+                "ops": [o.to_dict() for o in self.ops], "notes": self.notes}
+
+
+def other(side: str) -> str:
+    return "right" if side == "left" else "left"
+
+
+def _user_resources(inv: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {r["id"]: r for r in inv["resources"] if r.get("scope") == "user"}
+
+
+def _packages(inv: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {r["id"]: r for r in inv["resources"] if r["kind"] == "package"}
+
+
+def _files_of(res: dict[str, Any] | None) -> dict[str, str] | None:
+    """{rel: fingerprint} for a home resource ("" for a single file)."""
+    if res is None:
+        return {}
+    attrs = res.get("attrs", {})
+    if res["kind"] == "config-dir":
+        c = attrs.get("contents")
+        return dict(c) if isinstance(c, dict) and not attrs.get("contents_partial") else None
+    if res["kind"] == "config-file" and isinstance(attrs.get("fingerprint"), str):
+        return {"": attrs["fingerprint"]}
+    return None
+
+
+def build_plan(cmp, items: list[Item], decisions: dict[str, dict[str, Any]], inv: dict[str, dict[str, Any]],
+               machines: dict[str, Machine], refresh_metadata: bool = False) -> Plan:
+    plan = Plan(cmp.left, cmp.right)
+    side_of_key = {cmp.left["machine_key"]: "left", cmp.right["machine_key"]: "right"}
+    by_key = {i.key: i for i in items}
+
+    pkg_requests: dict[str, list[tuple[Item, str]]] = {"left": [], "right": []}  # (item, source side)
+    for item in items:
+        if item.view != "planned" or not item.decision or item.decision.get("action") != "use":
+            continue
+        src = side_of_key.get(item.decision.get("source"))
+        if src is None:
+            continue
+        if item.area == "package":
+            _plan_package(plan, item, src, inv, pkg_requests)
+        elif item.area == "home":
+            _plan_home(plan, item, src, inv)
+        elif item.area == "service":
+            _plan_service(plan, item, src)
+        elif item.area == "stow":
+            _plan_stow(plan, item, src, inv)
+
+    _plan_key_decisions(plan, by_key, decisions, side_of_key, inv)
+    _resolve_packages(plan, pkg_requests, inv, machines, refresh_metadata)
+    _probe_units_and_stow(plan, machines)
+    plan.ops.sort(key=lambda o: (o.target, KIND_ORDER.index(o.kind) if o.kind in KIND_ORDER else 99, o.item))
+    return plan
+
+
+# --- packages -----------------------------------------------------------------------------
+
+
+def _plan_package(plan: Plan, item: Item, src: str, inv, pkg_requests) -> None:
+    state = item.state
+    m = re.match(r"(only|renamed-on|dependency-on|possible-on)-(left|right)$", state)
+    if state == "chosen-both-renamed" or not m:
+        plan.notes.append(f"{item.title}: chosen on both machines already; nothing to do")
+        return
+    kind, side = m.groups()
+    if kind == "possible-on" and src == other(side):
+        # The match is uncertain, so "use the chooser's version" means installing the package itself.
+        pkg_requests[side].append((item, src))
+        return
+    if kind == "only":
+        has = side
+        if src == has:
+            pkg_requests[other(has)].append((item, has))
+        else:
+            name = (item.left if has == "left" else item.right or {}).get("chosen", item.title)
+            plan.ops.append(Op(item.key, has, "package-remove", f"remove {name}", privileged=True,
+                               destructive=True, params={"names": [name]}))
+        return
+    # Software present on both; only the install reason differs.
+    chosen_side = other(side)
+    if src == chosen_side:
+        cands = item.detail.get("candidates", [])
+        op = Op(item.key, side, "package-mark", f"mark {', '.join(cands)} as chosen", privileged=True,
+                params={"names": cands, "reason": "explicit"})
+        plan.ops.append(op)
+    else:
+        name = (item.left if chosen_side == "left" else item.right or {}).get("chosen", item.title)
+        plan.ops.append(Op(item.key, chosen_side, "package-mark", f"mark {name} as a dependency",
+                           privileged=True, params={"names": [name], "reason": "dependency"}))
+
+
+def _resolve_packages(plan: Plan, pkg_requests, inv, machines, refresh: bool) -> None:
+    for dest, reqs in pkg_requests.items():
+        if not reqs:
+            continue
+        wanted = []
+        for item, src in reqs:
+            name = (item.left if src == "left" else item.right or {}).get("chosen", item.title)
+            entry = inv[src].get("package_index", {}).get(name, {})
+            paths = [f"/usr/bin/{b}" for b in entry.get("bins", [])[:3]]
+            foreign = _packages(inv[src]).get(name, {}).get("attrs", {}).get("foreign")
+            wanted.append((item, name, paths, foreign))
+        req = {"kind": "packages", "names": sorted({w[1] for w in wanted if SAFE_NAME.match(w[1])}),
+               "paths": sorted({p for w in wanted for p in w[2]})}
+        try:
+            osinfo, found = machines[dest].probe([{"kind": "os"}, req], refresh_metadata=refresh)
+        except Exception as exc:  # noqa: BLE001 - report, don't crash the preview
+            found, osinfo = {"error": str(exc), "available": [], "providers": {}}, {"family": "?"}
+        for item, name, paths, foreign in wanted:
+            op = Op(item.key, dest, "package-install", f"install {name}", privileged=True,
+                    params={"family": osinfo.get("family"), "source_name": name})
+            if name in found.get("available", []):
+                op.params["names"] = [name]
+            else:
+                providers = sorted({p for path in paths for p in found.get("providers", {}).get(path, [])})
+                if len(providers) == 1:
+                    op.params["names"] = providers
+                    op.summary = f"install {providers[0]} (provides {name}'s programs)"
+                elif providers:
+                    op.status, op.reason = "needs-review", f"several packages could provide it: {', '.join(providers)}"
+                    op.params["names"] = []
+                elif found.get("error"):
+                    op.status, op.reason = "blocked", found["error"]
+                else:
+                    op.status = "unsupported"
+                    op.reason = "not found in the destination's repositories"
+                    if foreign:
+                        op.reason += " (it came from AUR or a third-party repository on the source)"
+            plan.ops.append(op)
+
+
+# --- home settings ------------------------------------------------------------------------
+
+
+def _plan_home(plan: Plan, item: Item, src: str, inv) -> None:
+    ident = item.title
+    dest = other(src)
+    s_res, d_res = _user_resources(inv[src]).get(ident), _user_resources(inv[dest]).get(ident)
+    s_files, d_files = _files_of(s_res), _files_of(d_res)
+    if s_files is None or d_files is None:
+        plan.ops.append(Op(item.key, dest, "file-write", f"copy {ident}", status="unsupported",
+                           reason="content could not be fingerprinted completely (too many files or a symlink)"))
+        return
+    if s_res is None:
+        # The wanted state is "absent": remove it on the other machine.
+        for rel, fp in sorted(d_files.items()):
+            if fp.startswith("link:"):
+                continue
+            plan.ops.append(Op(item.key, dest, "file-delete", f"delete {_join(ident, rel)}", destructive=True,
+                               params={"id": ident, "rel": rel, "expect": fp}))
+        return
+    for rel, fp in sorted(s_files.items()):
+        if fp.startswith("link:"):
+            plan.ops.append(Op(item.key, dest, "file-write", f"copy {_join(ident, rel)}", status="unsupported",
+                               reason="symlinks are not copied"))
+            continue
+        if d_files.get(rel) == fp:
+            continue
+        plan.ops.append(Op(item.key, dest, "file-write",
+                           f"{'update' if rel in d_files else 'create'} {_join(ident, rel)}",
+                           params={"id": ident, "rel": rel, "expect": d_files.get(rel), "source": src,
+                                   "source_fp": fp}))
+    for rel, fp in sorted(d_files.items()):
+        if rel not in s_files and not fp.startswith("link:"):
+            plan.ops.append(Op(item.key, dest, "file-delete", f"delete {_join(ident, rel)}", destructive=True,
+                               params={"id": ident, "rel": rel, "expect": fp}))
+
+
+def _join(ident: str, rel: str) -> str:
+    return f"{ident}/{rel}" if rel else ident
+
+
+def _plan_key_decisions(plan: Plan, by_key, decisions, side_of_key, inv) -> None:
+    from .content import parse_keys
+
+    groups: dict[tuple[str, str, str], dict[str, str]] = {}
+    for key, d in decisions.items():
+        if "#" not in key or d.get("action") != "use":
+            continue
+        base, rest = key.split("#", 1)
+        item = by_key.get(base)
+        if item is None or (item.decision and item.decision.get("action") in ("use", "ignore")):
+            continue  # whole-item decisions win
+        src = side_of_key.get(d.get("source"))
+        rel, _, k = rest.partition("::")
+        if src is None or not k:
+            continue
+        groups.setdefault((base, other(src), rel), {})[k] = d.get("fingerprint", "")
+    for (base, dest, rel), keys in sorted(groups.items()):
+        item = by_key[base]
+        name = rel or item.title.rsplit("/", 1)[-1]
+        op = Op(base, dest, "keys-patch", f"set {len(keys)} key{'s' if len(keys) != 1 else ''} in {_join(item.title, rel)}",
+                params={"id": item.title, "rel": rel, "keys": keys, "source": other(dest)})
+        if parse_keys(name, "") is None or name.lower().endswith((".json", ".toml")):
+            op.status, op.reason = "unsupported", "key-level edits only for INI and key=value files; copy the whole file instead"
+        plan.ops.append(op)
+
+
+# --- services and Stow --------------------------------------------------------------------
+
+
+def _parse_unit(title: str) -> tuple[str, str]:
+    if title.endswith(" (user)"):
+        return title[:-7], "user"
+    return title, "system"
+
+
+def _plan_service(plan: Plan, item: Item, src: str) -> None:
+    unit, scope = _parse_unit(item.title)
+    side = "left" if item.state.endswith("left") else "right"
+    if src == side:
+        op = Op(item.key, other(side), "service-enable", f"enable {unit}" + (" (user)" if scope == "user" else ""),
+                privileged=scope == "system", params={"unit": unit, "scope": scope})
+    else:
+        op = Op(item.key, side, "service-disable", f"disable {unit}" + (" (user)" if scope == "user" else ""),
+                privileged=scope == "system", destructive=True, params={"unit": unit, "scope": scope})
+    if PROTECTED_UNITS.match(unit):
+        op.status, op.reason = "blocked", "affects network or remote access; change it by hand"
+    elif not SAFE_NAME.match(unit):
+        op.status, op.reason = "blocked", "unexpected unit name"
+    plan.ops.append(op)
+
+
+def _plan_stow(plan: Plan, item: Item, src: str, inv) -> None:
+    pkg = item.title
+    side = "left" if item.state.endswith("left") else "right"
+    stow_dir = next((r["id"] for r in inv[side]["resources"]
+                     if r.get("status") == "stow-dir" and pkg in r.get("attrs", {}).get("linked_packages", [])),
+                    "~/.dotfiles")
+    if src == side:
+        plan.ops.append(Op(item.key, other(side), "stow-link", f"link Stow package {pkg} from {stow_dir}",
+                           params={"dir": stow_dir, "package": pkg}))
+    else:
+        plan.ops.append(Op(item.key, side, "stow-unlink", f"unlink Stow package {pkg}", destructive=True,
+                           params={"dir": stow_dir, "package": pkg}))
+
+
+def _probe_units_and_stow(plan: Plan, machines: dict[str, Machine]) -> None:
+    for side in ("left", "right"):
+        ops = [o for o in plan.ops if o.target == side and o.status == "ready"
+               and o.kind in ("service-enable", "stow-link")]
+        if not ops:
+            continue
+        reqs = [{"kind": "unit", "unit": o.params["unit"], "scope": o.params["scope"]} if o.kind == "service-enable"
+                else {"kind": "stow", "dir": o.params["dir"], "package": o.params["package"]} for o in ops]
+        try:
+            answers = machines[side].probe(reqs)
+        except Exception as exc:  # noqa: BLE001
+            answers = [{"error": str(exc)}] * len(ops)
+        for o, a in zip(ops, answers):
+            if o.kind == "service-enable" and not a.get("exists"):
+                o.status = "blocked"
+                o.reason = a.get("error") or "unit not installed there (install its package first, then plan again)"
+            elif o.kind == "stow-link" and not a.get("ok"):
+                o.status, o.reason = "blocked", a.get("error", "stow check failed")

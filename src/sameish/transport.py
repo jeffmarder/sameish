@@ -41,9 +41,13 @@ class TransportError(RuntimeError):
     pass
 
 
-def build_zipapp() -> bytes:
+def build_zipapp(payload: bytes | None = None) -> bytes:
+    """Zip the package for the remote side. A request payload, if any, travels inside the
+    archive (as payload.json) so the helper's stdin stays free."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        if payload is not None:
+            zf.writestr("payload.json", payload)
         for path in sorted(PACKAGE_DIR.rglob("*.py")):
             if "__pycache__" in path.parts:
                 continue
@@ -56,13 +60,14 @@ def valid_host(host: str) -> bool:
     return bool(_HOST.match(host)) and not host.startswith("-")
 
 
-def run_remote(host: str, args: list[str], ssh: str = "ssh", timeout: float = 600.0) -> bytes:
+def run_remote(host: str, args: list[str], ssh: str = "ssh", timeout: float = 600.0,
+               payload: bytes | None = None) -> bytes:
     if not valid_host(host):
         raise TransportError(f"not a valid SSH destination: {host!r}")
     # Prompts (passphrases, unknown host keys) go to the terminal as usual; stdin carries the payload.
     argv = [ssh, "-T", "-o", "ForwardAgent=no", "--", host, remote_command(args)]
     try:
-        proc = subprocess.run(argv, input=build_zipapp(), capture_output=True, timeout=timeout, check=False)
+        proc = subprocess.run(argv, input=build_zipapp(payload), capture_output=True, timeout=timeout, check=False)
     except FileNotFoundError:
         raise TransportError(f"{ssh} not found") from None
     except subprocess.TimeoutExpired:

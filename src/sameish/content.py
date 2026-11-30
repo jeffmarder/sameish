@@ -63,9 +63,11 @@ def redact(text: str) -> str:
 def _allowed(ident: str, is_dir: bool) -> None:
     if not ident.startswith("~/") or any(part in ("..", "") for part in ident[2:].split("/")):
         raise ContentError(f"not a home setting id: {ident!r}")
-    rule = classify(ident, is_dir, HOME_RULES)
-    if rule is not None and rule.classification in (C.SENSITIVE, C.GENERATED, C.MACHINE):
-        raise ContentError(f"{ident}: excluded ({rule.reason})")
+    # Check as both file and directory: a path that doesn't exist yet has no type.
+    for as_dir in {is_dir, True, False}:
+        rule = classify(ident, as_dir, HOME_RULES)
+        if rule is not None and rule.classification in (C.SENSITIVE, C.GENERATED, C.MACHINE):
+            raise ContentError(f"{ident}: excluded ({rule.reason})")
 
 
 def _read_file(path: Path, st: os.stat_result) -> dict[str, Any]:

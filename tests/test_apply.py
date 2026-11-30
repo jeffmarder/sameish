@@ -1,0 +1,242 @@
+import base64
+import os
+from pathlib import Path
+
+import pytest
+
+from sameish.apply import apply_plan, command_preview, set_keys
+from sameish.compare import compare
+from sameish.inspection import inspect
+from sameish.machine import LocalMachine, write_files
+from sameish.plan import Op, build_plan
+from sameish.runner import CommandResult, FixtureRunner
+from sameish.session import DecisionStore, apply_decisions, build_items
+
+
+class FakeMachine(LocalMachine):
+    """A local home directory standing in for a machine; commands are recorded, not run."""
+
+    def __init__(self, home, root, runner=None, rc=0):
+        super().__init__(home=home, root=root, runner=runner or FixtureRunner({}, tools=set()))
+        self.commands = []
+        self.rc = rc
+
+    def run_interactive(self, argv, privileged):
+        self.commands.append((privileged, argv))
+        return self.rc
+
+
+def make_machine(tmp: Path, name: str, os_id: str = "debian") -> tuple[Path, Path]:
+    root = tmp / name / "root"
+    (root / "etc").mkdir(parents=True)
+    (root / "etc" / "os-release").write_text(f"ID={os_id}\nNAME={os_id}\n")
+    (root / "etc" / "machine-id").write_text(f"{name}-machine-id\n")
+    home = tmp / name / "home"
+    (home / ".config").mkdir(parents=True)
+    return root, home
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    lroot, lhome = make_machine(tmp_path, "laptop")
+    rroot, rhome = make_machine(tmp_path, "desktop")
+    (lhome / ".config" / "htop").mkdir()
+    (lhome / ".config" / "htop" / "htoprc").write_text("tree_view=1\n")
+    (rhome / ".config" / "htop").mkdir()
+    (rhome / ".config" / "htop" / "htoprc").write_text("tree_view=0\n")
+    (lhome / ".config" / "onlyhere.conf").write_text("x=1\n")
+    (lhome / ".config" / "kdeglobals").write_text("[General]\nColorScheme=BreezeDark\nfont=Inter\n[KDE]\nSingleClick=false\npassword=hunter2\n")
+    (rhome / ".config" / "kdeglobals").write_text("[General]\nColorScheme=Breeze\n[KDE]\nSingleClick=true\npassword=other\n")
+    return {"left": (lroot, lhome), "right": (rroot, rhome), "tmp": tmp_path}
+
+
+def session(world, machines=None):
+    inv = {s: inspect(FixtureRunner({}, tools=set()), root=world[s][0], machine="x86_64", home=world[s][1]).to_dict()
+           for s in ("left", "right")}
+    inv["left"]["host"]["hostname"], inv["right"]["host"]["hostname"] = "laptop", "desktop"
+    cmp = compare(inv["left"], inv["right"])
+    items = build_items(cmp)
+    store = DecisionStore.for_peers(cmp.left, cmp.right)
+    apply_decisions(items, store)
+    machines = machines or {s: FakeMachine(world[s][1], world[s][0]) for s in ("left", "right")}
+    return cmp, items, store, inv, machines
+
+
+def decide(world, key, action, side=None, fingerprint=None):
+    cmp, items, store, inv, machines = session(world)
+    item = next((i for i in items if i.key == key), None)
+    if item is None:  # key-level decision
+        from sameish.session import Item
+        item = Item(key=key, area="home", title="", state="key", left=None, right=None, fingerprint=fingerprint)
+    store.decide(item, action, cmp.left["machine_key"] if side == "left" else cmp.right["machine_key"] if side else None)
+    store.save()
+
+
+def plan_for(world, machines=None):
+    cmp, items, store, inv, machines = session(world, machines)
+    return build_plan(cmp, items, store.decisions, inv, machines), machines
+
+
+def test_set_keys():
+    text = "# c\n[General]\nColorScheme=Breeze\nfont=Noto\n\n[KDE]\nSingleClick=true\n"
+    out = set_keys(text, {"[General] ColorScheme": "BreezeDark", "[General] font": None,
+                          "[KDE] AnimationDurationFactor": "0.5", "[New] key": "v"})
+    assert out == ("# c\n[General]\nColorScheme=BreezeDark\n\n[KDE]\nSingleClick=true\n"
+                   "AnimationDurationFactor=0.5\n\n[New]\nkey=v\n")
+    assert set_keys("a=1\nb=2\n", {"b": "3", "c": "4"}) == "a=1\nb=3\nc=4\n"
+
+
+def test_copy_setting_with_backup(world):
+    decide(world, "home:~/.config/htop", "use", "left")
+    plan, machines = plan_for(world)
+    (op,) = [o for o in plan.ops if o.item == "home:~/.config/htop"]
+    assert (op.kind, op.target, op.status, op.destructive) == ("file-write", "right", "ready", False)
+    outcomes = apply_plan(plan, machines, echo=lambda s: None)
+    assert all(o.ok for o in outcomes)
+    rhome = world["right"][1]
+    assert (rhome / ".config/htop/htoprc").read_text() == "tree_view=1\n"
+    (backup,) = outcomes[0].backups
+    assert Path(backup).read_text() == "tree_view=0\n"
+
+
+def test_destination_changed_after_plan_is_not_overwritten(world):
+    decide(world, "home:~/.config/htop", "use", "left")
+    plan, machines = plan_for(world)
+    (world["right"][1] / ".config/htop/htoprc").write_text("tree_view=2\n")  # edited meanwhile
+    outcomes = apply_plan(plan, machines, echo=lambda s: None)
+    assert not outcomes[0].ok and "changed since the plan" in outcomes[0].message
+    assert (world["right"][1] / ".config/htop/htoprc").read_text() == "tree_view=2\n"
+
+
+def test_removal_needs_permission(world):
+    decide(world, "home:~/.config/onlyhere.conf", "use", "right")  # wanted state: absent
+    plan, machines = plan_for(world)
+    (op,) = [o for o in plan.ops if o.item == "home:~/.config/onlyhere.conf"]
+    assert (op.kind, op.target, op.destructive) == ("file-delete", "left", True)
+    assert apply_plan(plan, machines, echo=lambda s: None) == []
+    assert (world["left"][1] / ".config/onlyhere.conf").exists()
+    outcomes = apply_plan(plan, machines, allow_removals=True, echo=lambda s: None)
+    assert outcomes[0].ok and not (world["left"][1] / ".config/onlyhere.conf").exists()
+    assert Path(outcomes[0].backups[0]).read_text() == "x=1\n"
+
+
+def test_key_level_patch_and_secret_protection(world):
+    from sameish.content import compare_setting, read_setting
+    from sameish.web.server import _fp
+
+    cmp, items, store, inv, machines = session(world)
+    left = read_setting("~/.config/kdeglobals", world["left"][1])
+    right = read_setting("~/.config/kdeglobals", world["right"][1])
+    (f,) = compare_setting(left, right)
+    mk = (cmp.left["machine_key"], cmp.right["machine_key"])
+    entries = {e["key"]: _fp({mk[0]: e["left"], mk[1]: e["right"]}) for e in f["entries"]}
+    assert "[KDE] password" not in entries  # both redacted: looks equal, so never offered
+    decide(world, "home:~/.config/kdeglobals#::[General] ColorScheme", "use", "left",
+           fingerprint=entries["[General] ColorScheme"])
+    decide(world, "home:~/.config/kdeglobals#::[General] font", "use", "left", fingerprint=entries["[General] font"])
+    plan, machines = plan_for(world)
+    (op,) = [o for o in plan.ops if o.kind == "keys-patch"]
+    assert op.target == "right" and op.status == "ready"
+    outcomes = apply_plan(plan, machines, echo=lambda s: None)
+    assert outcomes[0].ok, outcomes[0].message
+    assert (world["right"][1] / ".config/kdeglobals").read_text() == (
+        "[General]\nColorScheme=BreezeDark\nfont=Inter\n[KDE]\nSingleClick=true\npassword=other\n")
+
+
+def test_stale_key_decision_is_not_applied(world):
+    decide(world, "home:~/.config/kdeglobals#::[KDE] SingleClick", "use", "left", fingerprint="stale")
+    plan, machines = plan_for(world)
+    outcomes = apply_plan(plan, machines, echo=lambda s: None)
+    assert not outcomes[0].ok and "changed since you decided" in outcomes[0].message
+    assert "SingleClick=true" in (world["right"][1] / ".config/kdeglobals").read_text()
+
+
+def test_write_files_guards(tmp_path):
+    home = tmp_path / "home"
+    (home / ".config").mkdir(parents=True)
+    target = tmp_path / "dotfiles" / "kitty"
+    target.mkdir(parents=True)
+    (target / "kitty.conf").write_text("repo")
+    (home / ".config" / "kitty").symlink_to(target)
+    (home / ".config" / "app.conf").symlink_to(target / "kitty.conf")
+    data = base64.b64encode(b"x").decode()
+    cases = [
+        ({"id": "~/.ssh", "rel": "config", "action": "write", "data": data, "expect": None}, "excluded"),
+        ({"id": "~/.config/x", "rel": "../../.ssh/k", "action": "write", "data": data, "expect": None}, "invalid"),
+        ({"id": "~/.config/kitty", "rel": "kitty.conf", "action": "write", "data": data,
+          "expect": None}, "symlink"),
+        ({"id": "~/.config/app.conf", "rel": "", "action": "write", "data": data, "expect": None}, "symlink"),
+    ]
+    for op, expected in cases:
+        (res,) = write_files([op], home, tmp_path / "backups")
+        assert not res["ok"] and expected in res["error"], res
+    assert (target / "kitty.conf").read_text() == "repo"
+
+
+def test_package_and_service_ops(world):
+    cmp, items, store, inv, _ = session(world)
+    from sameish.session import Item
+
+    def runner_for(available, providers):
+        res = {}
+        for n in ("fzf", "lazygit", "ghostty"):
+            res[("dnf", "-C", "repoquery", "--available", "--qf", "%{name}\n", "--", "fzf", "ghostty", "lazygit")] = \
+                CommandResult((), 0, "\n".join(available) + "\n", "")
+        for path, provs in providers.items():
+            res[("dnf", "-C", "repoquery", "--available", "--qf", "%{name}\n", "--whatprovides", path)] = \
+                CommandResult((), 0, "\n".join(provs) + "\n", "")
+        res[("systemctl", "list-unit-files", "libvirtd.service", "--no-legend", "--no-pager")] = \
+            CommandResult((), 0, "", "")
+        return FixtureRunner(res, tools={"dnf", "systemctl"})
+
+    rroot = world["right"][0]
+    (rroot / "etc" / "os-release").write_text("ID=fedora\nNAME=Fedora\n")
+    right = FakeMachine(world["right"][1], rroot, runner_for(["fzf"], {"/usr/bin/lazygit": ["golang-lazygit"]}))
+    machines = {"left": FakeMachine(world["left"][1], world["left"][0]), "right": right}
+    mk = cmp.left["machine_key"]
+    inv["left"]["package_index"] = {"fzf": {"bins": ["fzf"]}, "lazygit": {"bins": ["lazygit"]},
+                                    "ghostty": {"bins": ["ghostty"]}}
+    pk = lambda n: Item(key=f"package:{n}", area="package", title=n, state="only-left",  # noqa: E731
+                        left={"chosen": n}, right=None, view="planned", decision={"action": "use", "source": mk})
+    sv = lambda u: Item(key=f"service:{u}", area="service", title=u, state="only-left",  # noqa: E731
+                        left={"enabled": True}, right=None, view="planned", decision={"action": "use", "source": mk})
+    items = [pk("fzf"), pk("lazygit"), pk("ghostty"), sv("libvirtd.service"), sv("sshd.service")]
+    plan = build_plan(cmp, items, {}, inv, machines)
+    ops = {o.item: o for o in plan.ops}
+    assert ops["package:fzf"].params["names"] == ["fzf"] and ops["package:fzf"].status == "ready"
+    assert ops["package:lazygit"].params["names"] == ["golang-lazygit"]
+    assert ops["package:ghostty"].status == "unsupported"
+    assert ops["service:libvirtd.service"].status == "blocked"  # unit not installed there
+    assert ops["service:sshd.service"].status == "blocked"  # protected: remote access
+    assert command_preview(Op("", "right", "package-install", "", privileged=True,
+                              params={"family": "fedora", "names": ["fzf"]})) == "sudo dnf install -- fzf"
+    apply_plan(plan, machines, echo=lambda s: None)
+    assert right.commands == [(True, ["dnf", "install", "--", "fzf", "golang-lazygit"])]
+
+
+def test_failed_command_stops(world):
+    cmp, items, store, inv, _ = session(world)
+    machines = {s: FakeMachine(world[s][1], world[s][0], rc=1) for s in ("left", "right")}
+    from sameish.plan import Plan
+    plan = Plan(cmp.left, cmp.right, ops=[
+        Op("a", "right", "service-enable", "enable a", params={"unit": "a.service", "scope": "user"}),
+        Op("b", "right", "service-enable", "enable b", params={"unit": "b.service", "scope": "user"}),
+    ])
+    outcomes = apply_plan(plan, machines, echo=lambda s: None)
+    assert [o.ok for o in outcomes] == [False]
+    assert machines["right"].commands == [(False, ["systemctl", "--user", "enable", "--", "a.service"])]
+
+
+def test_stow_commands_and_unsafe_names():
+    class M:
+        def home_path(self, rel):
+            return "/h/" + rel if rel else "/h"
+    from sameish.apply import ApplyError, _command
+    link = Op("", "right", "stow-link", "", params={"dir": "~/.dotfiles", "package": "helix"})
+    assert _command(link, M()) == ["stow", "--dir", "/h/.dotfiles", "--target", "/h", "-S", "helix"]
+    for bad in ("-D", "--adopt", "a b"):
+        with pytest.raises(ApplyError):
+            _command(Op("", "right", "stow-link", "", params={"dir": "~/.dotfiles", "package": bad}), M())
+        with pytest.raises(ApplyError):
+            _command(Op("", "right", "package-install", "", params={"family": "arch", "names": [bad]}), M())

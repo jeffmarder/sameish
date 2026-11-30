@@ -19,6 +19,8 @@ uv run sameish decide use HOST ITEM...  # plan: make ITEM the same, HOST has the
 uv run sameish decide different ITEM... # intentional difference (resurfaces if either side changes)
 uv run sameish decide ignore ITEM...    # never show again;  `decide clear ITEM...` undoes
 uv run sameish decisions                # decisions for the machines in the last comparison
+uv run sameish plan HOST                # preview what your decisions would change (read-only)
+uv run sameish apply HOST               # carry them out (asks first; --allow-removals for removals)
 uv run pytest                   # fixture tests (no live system access)
 ```
 
@@ -119,6 +121,39 @@ POSTs) and opens your browser. Ctrl-C stops it.
   "Use laptop's"). Decisions are plans; nothing is applied yet.
 - Keys: `j`/`k` move, `x` select, `1`/`2` use left/right, `d` keep different,
   `i` ignore, `/` filter. `#item=KEY` deep-links to an item.
+
+## Plan and apply
+
+`plan` turns "use" decisions (and key-level choices from the UI) into operations
+on a specific machine, and checks each one against that machine with read-only
+probes. It asks:
+
+- which package provides this in its repositories (`pacman -Si`/`-F`; `dnf -C
+  repoquery`, or with `--refresh-metadata`, a dnf metadata download);
+- whether the unit exists;
+- whether `stow --no` reports a conflict.
+
+Each operation is ready, blocked (with the reason), needs review, or not possible.
+
+`apply` shows the same preview and asks you to type `yes`. Then, one machine at a
+time:
+
+- **Packages:** installs are batched into one native command (`pacman -S --needed`
+  / `dnf install`), run interactively so the package manager's own confirmation and
+  sudo prompt appear. Remote commands run over `ssh -t`.
+- **Files:** each file is re-checked right before writing. If either side changed
+  since the plan, it stops. The old file is backed up under
+  `$XDG_STATE_HOME/sameish/backups/<time>/`, and the new one is written atomically
+  with the source's mode. Symlinks and symlinked parents (Stow) are never written
+  through. Excluded paths (secrets, state) are refused on both machines.
+- **Key-level edits:** only the chosen keys change in INI/key=value files; everything
+  else is left as it is. A key whose values changed since you decided, or that holds
+  a secret, is refused.
+- **Services:** units that affect network or remote access (sshd, NetworkManager,
+  firewalls, VPNs…) are never changed automatically.
+- **Removals:** removing packages, files, services or Stow links happens only with
+  `--allow-removals`.
+- **Failures:** it stops at the first failure and reports what was done.
 
 ## Known limitations
 

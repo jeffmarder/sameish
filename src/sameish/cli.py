@@ -53,6 +53,20 @@ def main(argv: list[str] | None = None) -> int:
     p_ui.add_argument("--no-browser", action="store_true", help="print the URL instead of opening a browser")
     p_ui.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: any free port)")
 
+    for name, help_text in (("plan", "preview what your decisions would change (read-only)"),
+                            ("apply", "carry out your decisions (asks before changing anything)")):
+        sp = sub.add_parser(name, help=help_text)
+        sp.add_argument("left", help="'local' or an SSH host")
+        sp.add_argument("right", nargs="?", help="as LEFT; with one argument, LEFT is compared to this machine")
+        sp.add_argument("--refresh-metadata", action="store_true",
+                        help="let dnf download repository metadata when looking up packages (network)")
+        sp.add_argument("--allow-removals", action="store_true",
+                        help="include removals (packages, files, services, Stow links)")
+        if name == "plan":
+            sp.add_argument("--json", action="store_true", help="emit the plan as JSON")
+
+    sub.add_parser("_machine")  # internal: helper for peer operations (request inside the archive)
+
     p_content = sub.add_parser("content", help="print one home setting's content as JSON (redacted)")
     p_content.add_argument("id", help="setting id, e.g. ~/.config/htop")
 
@@ -78,6 +92,19 @@ def main(argv: list[str] | None = None) -> int:
         return _decide(args)
     if args.command == "decisions":
         return _decisions()
+    if args.command in ("plan", "apply"):
+        return _plan_or_apply(args)
+    if args.command == "_machine":
+        import zipfile
+
+        from .machine import serve_helper_request
+        try:
+            payload = zipfile.ZipFile(sys.argv[0]).read("payload.json")
+            json.dump(serve_helper_request(payload), sys.stdout)
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile) as exc:
+            json.dump({"error": f"helper request unreadable: {exc}"}, sys.stdout)
+        sys.stdout.write("\n")
+        return 0
     if args.command == "content":
         from pathlib import Path
 
@@ -196,3 +223,62 @@ def _decisions() -> int:
         what = f"use {names.get(d.get('source'), '?')}'s version" if d["action"] == "use" else d["action"]
         print(f"{key:<50} {what:<28} {d['at'][:10]}")
     return 0
+
+
+def _machine_for(spec: str):
+    from pathlib import Path
+
+    from .machine import LocalMachine, RemoteMachine
+
+    if spec == "local":
+        return LocalMachine()
+    if Path(spec).is_file():
+        raise ValueError(f"{spec}: a saved inventory cannot be changed; use 'local' or an SSH host")
+    return RemoteMachine(spec)
+
+
+def _plan_or_apply(args) -> int:
+    from .apply import apply_plan
+    from .compare import InventoryError, compare
+    from .plan import build_plan
+    from .render import render_plan
+    from .session import DecisionStore, apply_decisions, build_items
+    from .transport import TransportError
+
+    left, right = ("local", args.left) if args.right is None else (args.left, args.right)
+    try:
+        machines = {"left": _machine_for(left), "right": _machine_for(right)}
+        a, b = _load_side(left), _load_side(right)
+    except (InventoryError, TransportError, OSError, ValueError) as exc:
+        print(f"sameish: {exc}", file=sys.stderr)
+        return 1
+    cmp = compare(a, b)
+    items = build_items(cmp)
+    store = DecisionStore.for_peers(cmp.left, cmp.right)
+    apply_decisions(items, store)
+    print("sameish: checking the plan against both machines...", file=sys.stderr)
+    plan = build_plan(cmp, items, store.decisions, {"left": a, "right": b}, machines,
+                      refresh_metadata=args.refresh_metadata)
+    if args.command == "plan" and args.json:
+        json.dump(plan.to_dict(), sys.stdout, indent=2)
+        sys.stdout.write("\n")
+        return 0
+    sys.stdout.write(render_plan(plan, allow_removals=args.allow_removals))
+    if args.command == "plan":
+        return 0
+    ready = [o for o in plan.ops if o.status == "ready" and (args.allow_removals or not o.destructive)]
+    if not ready:
+        print("\nNothing ready to apply.")
+        return 0
+    if not sys.stdin.isatty():
+        print("sameish: apply needs an interactive terminal to confirm", file=sys.stderr)
+        return 2
+    answer = input(f"\nApply {len(ready)} operation{'s' if len(ready) != 1 else ''}? Type 'yes' to continue: ")
+    if answer.strip() != "yes":
+        print("Nothing changed.")
+        return 0
+    outcomes = apply_plan(plan, machines, allow_removals=args.allow_removals)
+    ok = sum(1 for o in outcomes if o.ok)
+    failed = [o for o in outcomes if not o.ok]
+    print(f"\n{ok} done, {len(failed)} failed." + (" Run `sameish compare` to see where things stand." if outcomes else ""))
+    return 1 if failed else 0

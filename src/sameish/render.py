@@ -371,3 +371,53 @@ def _source_name(cmp, decision) -> str:
         if side.get("machine_key") == key:
             return side["hostname"]
     return "?"
+
+
+def render_plan(plan, allow_removals: bool = False, width: int | None = None) -> str:
+    from .apply import command_preview
+
+    width = width or min(shutil.get_terminal_size((100, 24)).columns, 120)
+    L, R = plan.left["hostname"], plan.right["hostname"]
+    name = {"left": L, "right": R}
+    out = [f"Plan: {L} ({plan.left['os_name']}) <-> {R} ({plan.right['os_name']})"]
+    if not plan.ops:
+        out.append("")
+        out.append("Nothing to do: no planned decisions. Decide with `sameish ui` or `sameish decide use ...`.")
+    icon = {"ready": "✓", "blocked": "✗", "needs-review": "?", "unsupported": "–"}
+    for side in ("left", "right"):
+        ops = [o for o in plan.ops if o.target == side]
+        if not ops:
+            continue
+        ready = [o for o in ops if o.status == "ready" and (allow_removals or not o.destructive)]
+        sudo = sum(1 for o in ready if o.privileged)
+        out.append("")
+        out.append(f"On {name[side]}: {len(ready)} ready" + (f", {sudo} need sudo" if sudo else ""))
+        installs = [o for o in ready if o.kind == "package-install"]
+        last_install = max((i for i, o in enumerate(ops) if o.kind == "package-install"), default=-1)
+        for idx, o in enumerate(ops):
+            mark = icon.get(o.status, "?")
+            if o.status == "ready" and o.destructive and not allow_removals:
+                mark, reason = "!", "removal; only with --allow-removals"
+            else:
+                reason = o.reason
+            line = f"  {mark} {o.summary}"
+            if o.kind.startswith("file-") or o.kind == "keys-patch":
+                src = o.params.get("source")
+                if src:
+                    line += f"  (from {name[src]}; backup kept)"
+            out.append(line)
+            if reason:
+                out.extend(textwrap.wrap(reason, width=width, initial_indent="      ", subsequent_indent="      "))
+            elif o.status == "ready" and o.kind not in ("file-write", "file-delete", "keys-patch", "package-install"):
+                out.append(f"      $ {command_preview(o)}")
+            if idx == last_install and installs:
+                names = sorted({n for i in installs for n in i.params.get("names", [])})
+                merged = type(installs[0])("", side, "package-install", "", privileged=True,
+                                           params={"family": installs[0].params.get("family"), "names": names})
+                out.append(f"      $ {command_preview(merged)}   (the package manager asks before installing)")
+    if plan.notes:
+        out.append("")
+        out.extend(f"  - {n}" for n in plan.notes)
+    out.append("")
+    out.append("Legend: ✓ ready  ! removal (needs --allow-removals)  ✗ blocked  ? needs review  – not possible")
+    return "\n".join(out) + "\n"

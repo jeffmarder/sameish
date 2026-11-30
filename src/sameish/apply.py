@@ -1,0 +1,243 @@
+"""Carry out a plan: one machine at a time, re-checking before every write, stopping at the
+first failure. Package managers run interactively so their own confirmation and sudo
+prompts appear in the terminal."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from .content import parse_keys, redact
+from .machine import SAFE_NAME, Machine
+from .plan import KIND_ORDER, Op, Plan
+
+
+class ApplyError(RuntimeError):
+    pass
+
+
+@dataclass
+class Outcome:
+    op: Op
+    ok: bool
+    message: str = ""
+    backups: list[str] = field(default_factory=list)
+
+
+def _fp(*parts: Any) -> str:
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def set_keys(text: str, values: dict[str, str | None]) -> str:
+    """Set or remove "[Section] key" / "key" entries in INI or key=value text, keeping everything else."""
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    pending = dict(values)
+
+    def split_key(k: str) -> tuple[str, str]:
+        if k.startswith("[") and "] " in k:
+            sec, _, key = k.rpartition("] ")
+            return sec + "]", key
+        return "", k
+
+    by_section: dict[str, dict[str, str | None]] = {}
+    for k, v in pending.items():
+        sec, key = split_key(k)
+        by_section.setdefault(sec, {})[key] = v
+
+    out: list[str] = []
+    section = ""
+    seen: set[tuple[str, str]] = set()
+
+    def flush(sec: str) -> None:
+        for key, v in by_section.get(sec, {}).items():
+            if (sec, key) not in seen and v is not None:
+                out.append(f"{key}={v}\n")
+                seen.add((sec, key))
+
+    for line in lines:
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            flush(section)
+            section = s
+            out.append(line)
+            continue
+        if "=" in s and not s.startswith(("#", ";")):
+            key = s.partition("=")[0].strip()
+            if key in by_section.get(section, {}):
+                seen.add((section, key))
+                v = by_section[section][key]
+                if v is None:
+                    continue  # remove the key: the chosen machine doesn't set it
+                prefix = line[: line.index("=") + 1]
+                out.append(f"{prefix}{v}\n")
+                continue
+        out.append(line)
+    flush(section)
+    present = {s.strip() for s in lines if s.strip().startswith("[")}
+    for sec, keys in by_section.items():
+        if sec and sec not in present and any(v is not None for v in keys.values()):
+            if out and out[-1].strip():
+                out.append("\n")
+            out.append(f"{sec}\n")
+            for key, v in keys.items():
+                if v is not None and (sec, key) not in seen:
+                    out.append(f"{key}={v}\n")
+    return "".join(out)
+
+
+def _command(op: Op, machine: Machine) -> list[str]:
+    family = op.params.get("family")
+    names = [n for n in op.params.get("names", []) if SAFE_NAME.match(n)]
+    if op.kind in ("package-install", "package-remove", "package-mark") and not names:
+        raise ApplyError("no valid package names")
+    if op.kind == "package-install":
+        return ["pacman", "-S", "--needed", "--", *names] if family == "arch" else ["dnf", "install", "--", *names]
+    if op.kind == "package-remove":
+        return ["pacman", "-Rs", "--", *names] if family == "arch" else ["dnf", "remove", "--", *names]
+    if op.kind == "package-mark":
+        explicit = op.params.get("reason") == "explicit"
+        if family == "arch":
+            return ["pacman", "-D", "--asexplicit" if explicit else "--asdeps", "--", *names]
+        return ["dnf", "mark", "user" if explicit else "dependency", "--", *names]
+    if op.kind in ("service-enable", "service-disable"):
+        unit = op.params["unit"]
+        if not SAFE_NAME.match(unit):
+            raise ApplyError("invalid unit name")
+        return ["systemctl"] + (["--user"] if op.params.get("scope") == "user" else []) + \
+               ["enable" if op.kind == "service-enable" else "disable", "--", unit]
+    if op.kind in ("stow-link", "stow-unlink"):
+        d = op.params["dir"]
+        if not d.startswith("~/") or ".." in d.split("/") or not SAFE_NAME.match(op.params["package"]):
+            raise ApplyError("invalid Stow directory or package")
+        base, target = machine.home_path(d[2:]), machine.home_path("")
+        # GNU Stow has no "--" separator; -S/-D name the (validated) package explicitly.
+        return ["stow", "--dir", base, "--target", target,
+                "-D" if op.kind == "stow-unlink" else "-S", op.params["package"]]
+    raise ApplyError(f"no command for {op.kind}")
+
+
+def command_preview(op: Op) -> str:
+    """Human-readable command, without machine-specific paths."""
+    class _Fake:
+        def home_path(self, rel: str) -> str:
+            return "~/" + rel if rel else "~"
+    try:
+        cmd = _command(op, _Fake())  # type: ignore[arg-type]
+    except ApplyError:
+        return ""
+    return ("sudo " if op.privileged else "") + " ".join(cmd)
+
+
+def apply_plan(plan: Plan, machines: dict[str, Machine], allow_removals: bool = False,
+               echo: Callable[[str], None] = print) -> list[Outcome]:
+    outcomes: list[Outcome] = []
+    for side in ("left", "right"):
+        ops = [o for o in plan.ops if o.target == side and o.status == "ready"
+               and (allow_removals or not o.destructive)]
+        if not ops:
+            continue
+        host = plan.left["hostname"] if side == "left" else plan.right["hostname"]
+        echo(f"\n== {host}")
+        machine = machines[side]
+        ops.sort(key=lambda o: KIND_ORDER.index(o.kind))
+        # Package installs are batched into one command so the package manager resolves them together.
+        installs = [o for o in ops if o.kind == "package-install"]
+        if installs:
+            merged = Op("(several)", side, "package-install", "install packages", privileged=True,
+                        params={"family": installs[0].params.get("family"),
+                                "names": sorted({n for o in installs for n in o.params.get("names", [])})})
+            if not _run_command(merged, machine, echo, outcomes, installs):
+                return outcomes
+        for op in ops:
+            if op.kind == "package-install":
+                continue
+            if op.kind in ("file-write", "file-delete"):
+                ok = _apply_file(op, plan, machines, side, echo, outcomes)
+            elif op.kind == "keys-patch":
+                ok = _apply_keys(op, plan, machines, side, echo, outcomes)
+            else:
+                ok = _run_command(op, machine, echo, outcomes, [op])
+            if not ok:
+                echo("Stopped at the first failure. Nothing after it was attempted.")
+                return outcomes
+    return outcomes
+
+
+def _run_command(op: Op, machine: Machine, echo, outcomes, members: list[Op]) -> bool:
+    try:
+        cmd = _command(op, machine)
+    except ApplyError as exc:
+        outcomes.extend(Outcome(m, False, str(exc)) for m in members)
+        return False
+    echo(f"$ {'sudo ' if op.privileged else ''}{' '.join(cmd)}")
+    rc = machine.run_interactive(cmd, op.privileged)
+    ok = rc == 0
+    outcomes.extend(Outcome(m, ok, "" if ok else f"exit status {rc}") for m in members)
+    echo("  done" if ok else f"  failed (exit status {rc})")
+    return ok
+
+
+def _apply_file(op: Op, plan: Plan, machines, side, echo, outcomes) -> bool:
+    ident, rel = op.params["id"], op.params["rel"]
+    path = f"{ident}/{rel}" if rel else ident
+    write = {"id": ident, "rel": rel, "action": "delete" if op.kind == "file-delete" else "write",
+             "expect": op.params.get("expect")}
+    if op.kind == "file-write":
+        src = op.params["source"]
+        raw = machines[src].read_raw([ident]).get(ident, {})
+        f = raw.get("files", {}).get(rel)
+        if raw.get("kind") == "error" or not f or "b64" not in f:
+            outcomes.append(Outcome(op, False, raw.get("error") or f"{path}: could not read it on the source"))
+            echo(f"✗ {op.summary}: could not read the source")
+            return False
+        if f["fp"] != op.params.get("source_fp"):
+            outcomes.append(Outcome(op, False, f"{path} changed on the source since the plan was made"))
+            echo(f"✗ {op.summary}: changed on the source since the plan; compare again")
+            return False
+        write.update(data=f["b64"], mode=f.get("mode"))
+    res = machines[side].write_files([write])[0]
+    if res.get("ok"):
+        outcomes.append(Outcome(op, True, backups=[res["backup"]] if res.get("backup") else []))
+        echo(f"✓ {op.summary}" + (f"  (backup: {res['backup']})" if res.get("backup") else ""))
+        return True
+    outcomes.append(Outcome(op, False, res.get("error", "failed")))
+    echo(f"✗ {op.summary}: {res.get('error')}")
+    return False
+
+
+def _apply_keys(op: Op, plan: Plan, machines, dest, echo, outcomes) -> bool:
+    ident, rel, src = op.params["id"], op.params["rel"], op.params["source"]
+    name = rel or ident.rsplit("/", 1)[-1]
+    raws = {s: machines[s].read_raw([ident]).get(ident, {}).get("files", {}).get(rel) for s in ("left", "right")}
+    if not raws[src] or "b64" not in raws[src] or (raws[dest] is not None and "b64" not in raws[dest]):
+        outcomes.append(Outcome(op, False, "could not read the file on both machines"))
+        echo(f"✗ {op.summary}: could not read the file")
+        return False
+    text = {s: base64.b64decode(raws[s]["b64"]).decode("utf-8", "replace") if raws[s] else "" for s in raws}
+    shown = {s: parse_keys(name, redact(text[s])) or {} for s in text}
+    real = {s: parse_keys(name, text[s]) or {} for s in text}
+    mk = {"left": plan.left["machine_key"], "right": plan.right["machine_key"]}
+    values: dict[str, str | None] = {}
+    for key, fingerprint in op.params["keys"].items():
+        if _fp({mk["left"]: shown["left"].get(key), mk["right"]: shown["right"].get(key)}) != fingerprint:
+            outcomes.append(Outcome(op, False, f"{key} changed since you decided (or holds a secret)"))
+            echo(f"✗ {op.summary}: {key} changed since you decided; review it again")
+            return False
+        values[key] = real[src].get(key)
+    patched = set_keys(text[dest], values)
+    res = machines[dest].write_files([{
+        "id": ident, "rel": rel, "action": "write", "expect": raws[dest]["fp"] if raws[dest] else None,
+        "data": base64.b64encode(patched.encode()).decode(), "mode": (raws[dest] or raws[src]).get("mode"),
+    }])[0]
+    if res.get("ok"):
+        outcomes.append(Outcome(op, True, backups=[res["backup"]] if res.get("backup") else []))
+        echo(f"✓ {op.summary}" + (f"  (backup: {res['backup']})" if res.get("backup") else ""))
+        return True
+    outcomes.append(Outcome(op, False, res.get("error", "failed")))
+    echo(f"✗ {op.summary}: {res.get('error')}")
+    return False
