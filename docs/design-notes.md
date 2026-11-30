@@ -1,3 +1,8 @@
+> **Design notes, kept for history.** This is the original design brief Sameish was built
+> from, including the instructions given to the AI coding agent that helped build it. Parts
+> describe plans that changed or never happened (a `sync` command, profile export, Gentoo).
+> For what Sameish actually does, see [How Sameish works](how-it-works.md).
+
 # Sameish
 
 ## Technical design and prototype brief

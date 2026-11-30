@@ -1,8 +1,11 @@
 """Local web UI server, in the spirit of fish_config.
 
-Binds to 127.0.0.1 only, uses a random per-run token (in the URL the browser
-opens, then sent as a header by the page), checks the Host header against
-DNS rebinding, and only accepts JSON POSTs. Everything is stdlib.
+Binds to 127.0.0.1 only. The browser is opened through a private (0600) launch page
+that posts a one-time code (or, with --no-browser, a one-time link), which is
+exchanged for an HttpOnly, SameSite=Strict session cookie: the session secret never
+appears in a URL, process argument or history. The Host header is checked against
+DNS rebinding; API POSTs need a custom header and JSON; the page runs under a
+nonce-based Content-Security-Policy. Everything is stdlib.
 """
 
 from __future__ import annotations

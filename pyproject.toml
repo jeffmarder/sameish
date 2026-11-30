@@ -1,6 +1,6 @@
 [project]
 name = "sameish"
-version = "0.0.1"
+version = "0.1.0"
 description = "Discover what makes a Linux machine yours, and keep several machines same-ish"
 readme = "README.md"
 license = "MIT"

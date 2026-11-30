@@ -73,15 +73,16 @@ It has a dark mode too.
 
 You need Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 
+From a clone of this repository:
+
 ```sh
-git clone <this repository> sameish && cd sameish
 uv run sameish ui --demo          # two made-up machines; changes nothing real
 ```
 
 The demo builds a laptop and a desktop in a temporary directory. Everything works there,
 including apply, which only writes inside that directory and simulates package installs.
 
-To install the `sameish` command for real use:
+To install the `sameish` command for real use, from the same clone:
 
 ```sh
 uv tool install .

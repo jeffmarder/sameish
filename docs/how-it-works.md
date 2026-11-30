@@ -154,8 +154,11 @@ fingerprint of both sides. When anything changes, the item comes back as
 ## The review UI
 
 `sameish ui HOST` compares this machine with HOST, then serves a local page on
-127.0.0.1 (random port, random token in the URL; Host header checked; JSON-only
-POSTs) and opens your browser. Ctrl-C stops it.
+127.0.0.1 on a random port and opens your browser through a private launch page with a
+one-time code, exchanged for an HttpOnly session cookie. The Host header is checked, API
+POSTs need a custom header and JSON, and the page has a strict, nonce-based
+Content-Security-Policy. With `--no-browser` it prints a link that works once. Ctrl-C
+stops it.
 
 - Sidebar: review state (to review, changed since decided, planned, kept different,
   ignored) and areas (packages, settings, services, Stow links).
