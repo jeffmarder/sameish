@@ -12,6 +12,7 @@ uv run sameish inspect          # human summary; hides machine-specific, generat
 uv run sameish inspect --all    # include hidden categories
 uv run sameish inspect --json   # versioned inventory (schema sameish.inventory/0)
 uv run sameish inspect --no-home  # skip home directory discovery
+uv run sameish ui HOST          # review in your browser (local web UI, like fish_config)
 uv run sameish compare HOST     # this machine vs an SSH host (nothing installed there)
 uv run sameish compare A.json B.json   # two saved inventories; 'local' means this machine
 uv run sameish decide use HOST ITEM...  # plan: make ITEM the same, HOST has the wanted version
@@ -97,6 +98,27 @@ keyed by a hash of each machine's `/etc/machine-id`, so they follow the machines
 regardless of hostname or which side runs the comparison. Each decision records a
 fingerprint of both sides. When anything changes, the item comes back as
 "changed since you decided". `use` decisions are plans only: nothing applies them yet.
+
+## The review UI
+
+`sameish ui HOST` compares this machine with HOST, then serves a local page on
+127.0.0.1 (random port, random token in the URL; Host header checked; JSON-only
+POSTs) and opens your browser. Ctrl-C stops it.
+
+- Sidebar: review state (to review, changed since decided, planned, kept different,
+  ignored) and areas (packages, settings, services, Stow links).
+- List: grouped by what kind of difference it is. Use the checkboxes and the bulk bar
+  to decide many items at once.
+- Detail:
+  - Packages: both machines side by side, with the evidence for a match.
+  - Settings: fetched on demand from both machines (secrets redacted, excluded
+    paths refused, size-capped). Key/value files (KDE/INI, JSON, TOML, `key=value`)
+    are compared key by key, with likely app-state keys collapsed. Click a value to
+    choose that machine's value for that key. Other files get a side-by-side diff.
+- Buttons say what will happen ("Install on desktop", "Remove on laptop",
+  "Use laptop's"). Decisions are plans; nothing is applied yet.
+- Keys: `j`/`k` move, `x` select, `1`/`2` use left/right, `d` keep different,
+  `i` ignore, `/` filter. `#item=KEY` deep-links to an item.
 
 ## Known limitations
 

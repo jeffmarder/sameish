@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sameish</title>
+<style>/*CSS*/</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">≈</span> sameish</div>
+  <div class="machines" id="machines"></div>
+  <div class="progress" id="progress"></div>
+  <button class="ghost" id="refresh" title="Inspect both machines again">Refresh</button>
+</header>
+<main class="layout">
+  <nav class="sidebar" id="sidebar"></nav>
+  <section class="listpane">
+    <div class="listhead">
+      <input id="search" type="search" placeholder="Filter…  ( / )" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="list" id="list"></div>
+    <div class="bulk" id="bulk" hidden></div>
+  </section>
+  <section class="detail" id="detail"></section>
+</main>
+<div class="toast" id="toast" hidden></div>
+<script>/*JS*/</script>
+</body>
+</html>

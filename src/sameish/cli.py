@@ -47,6 +47,15 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("decisions", help="list decisions for the machines in the last comparison")
 
+    p_ui = sub.add_parser("ui", help="review differences in your browser (local web UI)")
+    p_ui.add_argument("left", help="'local', an inventory JSON file, or an SSH host")
+    p_ui.add_argument("right", nargs="?", help="as LEFT; with one argument, LEFT is compared to this machine")
+    p_ui.add_argument("--no-browser", action="store_true", help="print the URL instead of opening a browser")
+    p_ui.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: any free port)")
+
+    p_content = sub.add_parser("content", help="print one home setting's content as JSON (redacted)")
+    p_content.add_argument("id", help="setting id, e.g. ~/.config/htop")
+
     args = parser.parse_args(argv)
 
     if args.command == "inspect":
@@ -69,6 +78,19 @@ def main(argv: list[str] | None = None) -> int:
         return _decide(args)
     if args.command == "decisions":
         return _decisions()
+    if args.command == "content":
+        from pathlib import Path
+
+        from .content import ContentError, read_setting
+        try:
+            json.dump(read_setting(args.id, Path.home()), sys.stdout)
+        except ContentError as exc:
+            json.dump({"id": args.id, "error": str(exc)}, sys.stdout)
+        sys.stdout.write("\n")
+        return 0
+    if args.command == "ui":
+        from .web.server import serve
+        return serve(args.left, args.right, open_browser=not args.no_browser, port=args.port)
     return 2
 
 

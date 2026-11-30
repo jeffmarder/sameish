@@ -1,0 +1,513 @@
+"use strict";
+// Sameish review UI. All machine data is inserted as text, never as HTML.
+
+const TOKEN = (() => {
+  const t = new URLSearchParams(location.search).get("t");
+  if (t) { sessionStorage.setItem("sameish-token", t); history.replaceState(null, "", "/" + location.hash); }
+  return t || sessionStorage.getItem("sameish-token") || "";
+})();
+
+const S = {
+  session: null, view: "open", area: "all", search: "", selected: null,
+  checked: new Set(), details: new Map(),
+};
+
+// ---------- helpers ----------
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const $ = (id) => document.getElementById(id);
+const L = () => S.session.left.hostname;
+const R = () => S.session.right.hostname;
+const shortTitle = (t) => t.replace(/^~\/\.config\//, "");
+const sideName = (side) => (side === "left" ? L() : R());
+const other = (side) => (side === "left" ? "right" : "left");
+
+async function api(path, body) {
+  const opts = { headers: { "X-Sameish-Token": TOKEN } };
+  if (body !== undefined) {
+    opts.method = "POST";
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({ error: res.statusText }));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+let toastTimer;
+function toast(msg, error = false) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = "toast" + (error ? " error" : "");
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), error ? 6000 : 2200);
+}
+
+// ---------- item vocabulary ----------
+const AREAS = [
+  ["all", "Everything"], ["package", "Packages"], ["home", "Settings"],
+  ["service", "Services"], ["stow", "Stow links"],
+];
+const VIEWS = [
+  ["open", "To review"], ["changed", "Changed since decided"], ["planned", "Planned"],
+  ["accepted", "Kept different"], ["ignored", "Ignored"], ["any", "All items"],
+];
+
+function sideOf(item) {
+  const m = item.state.match(/(left|right)$/);
+  return m ? m[1] : null;
+}
+
+function groupLabel(item) {
+  const s = item.state;
+  const side = sideOf(item);
+  if (item.area === "package") {
+    if (s.startsWith("only-")) return `Only on ${sideName(side)}`;
+    if (s.startsWith("renamed-on-") || s === "chosen-both-renamed") return "Same software, different names";
+    if (s.startsWith("possible-on-")) return "Possibly the same software";
+    if (s.startsWith("dependency-on-")) return "Installed on both, chosen on one";
+  }
+  if (item.area === "home") {
+    if (s === "differs") return "Different on each machine";
+    return `Only on ${sideName(side)}`;
+  }
+  if (item.area === "service") return `Enabled only on ${sideName(side)}`;
+  if (item.area === "stow") return `Linked only on ${sideName(side)}`;
+  return s;
+}
+
+const AREA_LABEL = { package: "Packages", home: "Settings", service: "Services", stow: "Stow links" };
+
+function metaLine(item) {
+  const d = item.detail || {};
+  if (item.area === "package") {
+    if (item.state === "chosen-both-renamed") return "chosen on both machines";
+    if (d.candidates && d.candidates.length && !item.state.startsWith("dependency-on-"))
+      return (item.state.startsWith("possible") ? "maybe " : "as ") + d.candidates.slice(0, 3).join(", ");
+    if (item.state.startsWith("dependency-on-")) return `a dependency on ${sideName(item.state.slice(14))}`;
+    return null;
+  }
+  if (item.area === "home" && item.state === "differs") {
+    const parts = [];
+    if (d.changed && d.changed.length) parts.push(d.changed[0] === "" ? "content differs" :
+      `${d.changed.length} file${d.changed.length === 1 ? "" : "s"} differ`);
+    if (d.only_left && d.only_left.length) parts.push(`${d.only_left.length} only on ${L()}`);
+    if (d.only_right && d.only_right.length) parts.push(`${d.only_right.length} only on ${R()}`);
+    if (item.sub_decisions) parts.push(`${item.sub_decisions} key${item.sub_decisions === 1 ? "" : "s"} decided`);
+    return parts.join(" · ");
+  }
+  return null;
+}
+
+function decisionPill(item) {
+  const d = item.decision;
+  if (item.view === "changed") return h("span", { class: "pill warn", title: "Something changed since you decided" }, "changed");
+  if (!d) return item.sub_decisions ? h("span", { class: "pill" }, "partly decided") : null;
+  if (d.action === "use") {
+    const side = d.source === S.session.left.machine_key ? "left" : "right";
+    return h("span", { class: `pill ${side}` }, `use ${sideName(side)}`);
+  }
+  return h("span", { class: "pill" }, d.action === "different" ? "keep different" : "ignored");
+}
+
+// Contextual wording for "use left/right" so removal is never hidden behind "use".
+function useLabels(item) {
+  const s = item.state;
+  const side = sideOf(item);
+  if (s.startsWith("only-") || s.startsWith("linked-only-")) {
+    const has = side, lacks = other(side);
+    const noun = item.area === "service" ? "Enable" : item.area === "stow" ? "Link" : item.area === "package" ? "Install" : "Copy";
+    const undo = item.area === "service" ? "Disable" : item.area === "stow" ? "Unlink" : item.area === "package" ? "Remove" : "Remove";
+    return {
+      [has]: `${noun} on ${sideName(lacks)}`,
+      [lacks]: `${undo} on ${sideName(has)}`,
+    };
+  }
+  return { left: `Use ${L()}'s`, right: `Use ${R()}'s` };
+}
+
+// ---------- rendering ----------
+function visibleItems() {
+  const q = S.search.toLowerCase();
+  return S.session.items.filter((i) =>
+    (S.view === "any" || i.view === S.view) &&
+    (S.area === "all" || i.area === S.area) &&
+    (!q || i.title.toLowerCase().includes(q) || (metaLine(i) || "").toLowerCase().includes(q)));
+}
+
+function renderHeader() {
+  const s = S.session;
+  $("machines").replaceChildren(
+    h("span", { class: "machine left" }, h("span", { class: "dot left" }), s.left.hostname, " ", h("small", {}, s.left.os_name)),
+    h("span", { class: "swap" }, "⇄"),
+    h("span", { class: "machine right" }, h("span", { class: "dot right" }), s.right.hostname, " ", h("small", {}, s.right.os_name)),
+  );
+  const n = (v) => s.items.filter((i) => i.view === v).length;
+  $("progress").replaceChildren(...[
+    h("span", {}, h("b", {}, n("open")), " to review"),
+    n("changed") ? h("span", {}, h("b", {}, n("changed")), " changed") : null,
+    h("span", {}, h("b", {}, n("planned")), " planned"),
+    h("span", {}, h("b", {}, s.same.home + s.same.packages), " already the same"),
+  ].filter(Boolean));
+}
+
+function renderSidebar() {
+  const items = S.session.items;
+  const nav = [h("h4", {}, "Review")];
+  for (const [v, label] of VIEWS) {
+    const count = v === "any" ? items.length : items.filter((i) => i.view === v).length;
+    if (!count && !["open", "planned"].includes(v)) continue;
+    nav.push(h("button", { class: "navitem" + (S.view === v ? " active" : ""), onclick: () => { S.view = v; render(); } },
+      h("span", {}, label), h("span", { class: "count" }, count)));
+  }
+  nav.push(h("h4", {}, "Areas"));
+  for (const [a, label] of AREAS) {
+    const count = items.filter((i) => (a === "all" || i.area === a) && (S.view === "any" || i.view === S.view)).length;
+    nav.push(h("button", { class: "navitem" + (S.area === a ? " active" : ""), onclick: () => { S.area = a; render(); } },
+      h("span", {}, label), h("span", { class: "count" }, count)));
+  }
+  $("sidebar").replaceChildren(...nav);
+}
+
+function renderList() {
+  const items = visibleItems();
+  if (!items.length) {
+    $("list").replaceChildren(h("div", { class: "empty" },
+      S.view === "open" ? "Nothing left to review here. " : "No items.",
+      S.view === "open" ? h("div", {}, "≈") : null));
+    renderBulk();
+    return;
+  }
+  const groups = new Map();
+  for (const i of items) {
+    const g = (S.area === "all" ? AREA_LABEL[i.area] + " — " : "") + groupLabel(i);
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(i);
+  }
+  const out = [];
+  for (const [label, group] of groups) {
+    const all = group.every((i) => S.checked.has(i.key));
+    out.push(h("div", { class: "group" },
+      h("input", { type: "checkbox", checked: all, "aria-label": `Select all: ${label}`, onclick: (e) => {
+        for (const i of group) e.target.checked ? S.checked.add(i.key) : S.checked.delete(i.key);
+        renderList();
+      } }),
+      label, h("span", { class: "count" }, group.length)));
+    for (const i of group) {
+      const meta = metaLine(i);
+      out.push(h("div", {
+        class: "row" + (S.selected === i.key ? " selected" : ""), tabindex: 0, "data-key": i.key,
+        onclick: (e) => { if (e.target.tagName !== "INPUT") select(i.key); },
+      },
+        h("input", { type: "checkbox", checked: S.checked.has(i.key), "aria-label": `Select ${i.title}`,
+          onclick: () => { S.checked.has(i.key) ? S.checked.delete(i.key) : S.checked.add(i.key); renderBulk(); renderGroupsOnly(); } }),
+        h("div", { class: "title" + (i.area === "home" ? " mono" : "") }, shortTitle(i.title), meta ? h("span", { class: "meta" }, meta) : null),
+        decisionPill(i)));
+    }
+  }
+  $("list").replaceChildren(...out);
+  renderBulk();
+}
+
+function renderGroupsOnly() { renderList(); }
+
+function renderBulk() {
+  const n = S.checked.size;
+  const bar = $("bulk");
+  bar.hidden = n === 0;
+  if (!n) return;
+  const keys = [...S.checked];
+  bar.replaceChildren(
+    h("span", { class: "n" }, `${n} selected`),
+    h("button", { class: "use-left", onclick: () => decide(keys, "use", "left") }, `Use ${L()}'s`),
+    h("button", { class: "use-right", onclick: () => decide(keys, "use", "right") }, `Use ${R()}'s`),
+    h("button", { onclick: () => decide(keys, "different") }, "Keep different"),
+    h("button", { onclick: () => decide(keys, "ignore") }, "Ignore"),
+    h("button", { class: "ghost", onclick: () => decide(keys, "clear") }, "Clear"),
+    h("button", { class: "ghost", onclick: () => { S.checked.clear(); renderList(); } }, "✕"),
+  );
+}
+
+function statement(item) {
+  const s = item.state, side = sideOf(item);
+  const d = item.detail || {};
+  switch (true) {
+    case s === "differs": return `This setting exists on both machines with different content.`;
+    case item.area === "home": return `This setting exists only on ${sideName(side)}.`;
+    case s.startsWith("only-") && item.area === "package":
+      return `Chosen on ${sideName(side)}; nothing providing it is installed on ${sideName(other(side))}.`;
+    case s.startsWith("renamed-on-"):
+      return `Chosen on ${sideName(other(side))}; ${sideName(side)} has the same software as ${d.candidates.join(", ")}.`;
+    case s === "chosen-both-renamed": return `Chosen on both machines under each distribution's own package name.`;
+    case s.startsWith("possible-on-"):
+      return `Chosen on ${sideName(other(side))}; ${sideName(side)} has ${d.candidates.join(", ")}, which may or may not be the same software.`;
+    case s.startsWith("dependency-on-"):
+      return `Installed on both machines, but explicitly chosen only on ${sideName(other(side))}.`;
+    case item.area === "service": return `${item.title} is enabled only on ${sideName(side)}.`;
+    case item.area === "stow": return `The Stow package “${item.title}” is linked only on ${sideName(side)}.`;
+  }
+  return s;
+}
+
+async function select(key, focus = false) {
+  S.selected = key;
+  history.replaceState(null, "", "#item=" + encodeURIComponent(key));
+  for (const row of document.querySelectorAll(".row")) row.classList.toggle("selected", row.dataset.key === key);
+  if (focus) document.querySelector(`.row[data-key="${CSS.escape(key)}"]`)?.focus();
+  const item = S.session.items.find((i) => i.key === key);
+  if (!item) return renderDetail(null);
+  renderDetail(item, null);
+  if (!S.details.has(key)) {
+    try { S.details.set(key, await api(`/api/item?key=${encodeURIComponent(key)}`)); }
+    catch (e) { S.details.set(key, { error: e.message }); }
+  }
+  if (S.selected === key) renderDetail(item, S.details.get(key));
+}
+
+function renderDetail(item, detail) {
+  const pane = $("detail");
+  if (!item) {
+    pane.replaceChildren(h("div", { class: "placeholder" }, h("div", { class: "big" }, "≈"),
+      "Pick an item to see how the machines differ.",
+      h("div", { class: "hint", style: "justify-content:center" },
+        h("span", {}, h("kbd", {}, "j"), " ", h("kbd", {}, "k"), " move"),
+        h("span", {}, h("kbd", {}, "x"), " select"),
+        h("span", {}, h("kbd", {}, "1"), " ", h("kbd", {}, "2"), " use machine"),
+        h("span", {}, h("kbd", {}, "d"), " keep different"),
+        h("span", {}, h("kbd", {}, "i"), " ignore"),
+        h("span", {}, h("kbd", {}, "/"), " filter"))));
+    return;
+  }
+  const labels = useLabels(item);
+  const d = item.decision;
+  const on = (action, side) => d && d.action === action &&
+    (!side || d.source === S.session[side].machine_key) && item.view !== "changed";
+  const parts = [
+    h("div", { class: "dhead" }, h("h2", { class: item.area === "home" ? "mono" : "" }, item.title),
+      h("div", { class: "key mono" }, item.key)),
+    h("p", { class: "statement" }, statement(item)),
+    h("div", { class: "actions" },
+      h("button", { class: "use-left" + (on("use", "left") ? " on" : ""), onclick: () => decide([item.key], "use", "left") },
+        h("span", { class: "dot left" }), " ", labels.left),
+      h("button", { class: "use-right" + (on("use", "right") ? " on" : ""), onclick: () => decide([item.key], "use", "right") },
+        h("span", { class: "dot right" }), " ", labels.right),
+      h("button", { class: on("different") ? "on" : "", onclick: () => decide([item.key], "different") }, "Keep different"),
+      h("button", { class: on("ignore") ? "on" : "", onclick: () => decide([item.key], "ignore") }, "Ignore"),
+      d ? h("button", { class: "ghost", onclick: () => decide([item.key], "clear") }, "Clear decision") : null),
+    h("div", { class: "decided" }, decidedText(item)),
+  ];
+  if (detail === null) parts.push(h("div", { class: "spinner" }, "Looking closer…"));
+  else if (detail.error) parts.push(h("div", { class: "errors" }, detail.error));
+  else if (item.area === "home") parts.push(...homeDetail(item, detail));
+  else if (item.area === "package") parts.push(packageDetail(item, detail));
+  pane.replaceChildren(...parts);
+}
+
+function decidedText(item) {
+  const d = item.decision;
+  if (item.view === "changed")
+    return h("span", { class: "warn" }, "Something changed on one of the machines since you decided. Review it again.");
+  if (!d) return item.sub_decisions ? `${item.sub_decisions} individual key decisions below.` : "Not decided yet.";
+  if (d.action === "use") {
+    const side = d.source === S.session.left.machine_key ? "left" : "right";
+    return h("span", {}, "Planned: ", h("b", {}, useLabels(item)[side]), ` · decided ${d.at.slice(0, 10)}. Nothing is applied yet.`);
+  }
+  return `Decided: ${d.action === "different" ? "keep different" : "ignore"} · ${d.at.slice(0, 10)}`;
+}
+
+function homeDetail(item, detail) {
+  const out = [];
+  if (detail.errors && detail.errors.length) out.push(h("div", { class: "errors" }, detail.errors.join(" · ")));
+  if (!detail.files.length) {
+    out.push(h("p", { class: "note" }, item.state === "differs"
+      ? "No differences in readable content (only excluded, binary or state files differ)."
+      : "Nothing readable to show."));
+    return out;
+  }
+  for (const f of detail.files) out.push(fileCard(item, f));
+  if (detail.partial) out.push(h("p", { class: "note" }, "Some files were too many or unreadable; this view is partial."));
+  return out;
+}
+
+function fileCard(item, f) {
+  const name = f.name || shortTitle(item.title);
+  const sub = { "only-left": `only on ${L()}`, "only-right": `only on ${R()}`, "same-values": "same values, different formatting" }[f.status]
+    || (f.kind === "keys" ? `${f.entries.length} key${f.entries.length === 1 ? "" : "s"} differ` : f.kind === "binary" ? "binary" : "text differs");
+  const card = h("div", { class: "card" }, h("header", {}, h("span", { class: "mono" }, name), h("span", { class: "sub" }, sub)));
+  const body = h("div", {});
+  if (f.kind === "keys" && f.entries) {
+    const prefs = f.entries.filter((e) => !e.state), state = f.entries.filter((e) => e.state);
+    if (prefs.length) body.append(keyTable(prefs));
+    if (state.length) {
+      const det = h("details", { class: "state" }, h("summary", {}, `${state.length} likely app-state key${state.length === 1 ? "" : "s"} (window sizes, recent files, timestamps…)`));
+      det.append(keyTable(state));
+      body.append(det);
+    }
+    if (!prefs.length && !state.length) body.append(h("div", { class: "body note" }, "No differing keys."));
+  } else if (f.rows) {
+    body.append(diffTable(f.rows));
+  } else if (f.status === "only-left" || f.status === "only-right") {
+    body.append(f.text != null ? diffTable(f.text.split("\n").slice(0, 400).map((l, n) =>
+      f.status === "only-left" ? { op: "delete", l, r: null, ln: n + 1 } : { op: "insert", l: null, r: l, rn: n + 1 }))
+      : h("div", { class: "body note" }, f.kind === "binary" ? "Binary file." : "Not text."));
+  } else {
+    body.append(h("div", { class: "body note" }, f.kind === "binary" ? "Binary files differ." : "Differs."));
+  }
+  card.append(body);
+  return card;
+}
+
+function keyTable(entries) {
+  const t = h("table", { class: "keys" },
+    h("colgroup", {}, h("col", { style: "width:34%" }), h("col", { style: "width:33%" }), h("col", { style: "width:33%" })),
+    h("thead", {}, h("tr", {}, h("th", {}, "Key"), h("th", { class: "left" }, L()), h("th", { class: "right" }, R()))));
+  const tb = h("tbody", {});
+  for (const e of entries) {
+    const chosen = e.decision && e.decision.action === "use"
+      ? (e.decision.source === S.session.left.machine_key ? "left" : "right") : null;
+    const cell = (side) => {
+      const v = e[side];
+      return h("td", {
+        class: `pick mono ${side}` + (v == null ? " absent" : "") + (chosen === side ? " chosen" : ""),
+        tabindex: 0, title: `Use ${sideName(side)}'s value for this key`,
+        onclick: () => decideSub(e, chosen === side ? "clear" : "use", side),
+        onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ev.target.click(); } },
+      }, v == null ? "not set" : v);
+    };
+    tb.append(h("tr", { class: e.decision_stale ? "stale" : "" }, h("td", { class: "k mono" }, e.key), cell("left"), cell("right")));
+  }
+  t.append(tb);
+  return t;
+}
+
+function diffTable(rows) {
+  const t = h("table", { class: "diff" },
+    h("colgroup", {}, h("col", { style: "width:44px" }), h("col", {}), h("col", { style: "width:1px" }), h("col", { style: "width:44px" }), h("col", {})));
+  for (const r of rows) {
+    if (r.op === "skip") { t.append(h("tr", { class: "skip" }, h("td", { colspan: 5 }, `⋯ ${r.count} unchanged lines`))); continue; }
+    t.append(h("tr", { class: r.op },
+      h("td", { class: "n" }, r.ln ?? ""), h("td", { class: "l" }, r.l ?? ""), h("td", { class: "mid" }),
+      h("td", { class: "n" }, r.rn ?? ""), h("td", { class: "r" }, r.r ?? "")));
+  }
+  return t;
+}
+
+function packageDetail(item, detail) {
+  const p = detail.packages || { left: [], right: [] };
+  const col = (side) => {
+    const list = p[side];
+    const box = h("div", { class: `pkg ${side}` }, h("h3", {}, h("span", { class: `dot ${side}` }), " ", sideName(side)));
+    if (!list.length) { box.append(h("div", { class: "none" }, "Not installed")); return box; }
+    for (const x of list) {
+      const dl = h("dl", {});
+      const add = (k, v) => { if (v && (!Array.isArray(v) || v.length)) dl.append(h("dt", {}, k), h("dd", {}, Array.isArray(v) ? v.join(", ") : v)); };
+      add("version", x.version); add("about", x.description); add("repository", x.repository);
+      add("upstream", x.url); add("programs", x.bins); add("apps", x.apps.map((a) => a.replace(/\.desktop$/, "")));
+      add("status", x.classification === "selected" ? "chosen by you" : x.classification === "dependency" ? "installed as a dependency" : x.classification);
+      box.append(h("div", { class: "name" }, x.name), dl);
+    }
+    return box;
+  };
+  const wrap = h("div", {}, h("div", { class: "pkgs" }, col("left"), col("right")));
+  const ev = (item.detail && item.detail.evidence) || [];
+  if (ev.length) wrap.append(h("div", { class: "card" }, h("header", {}, "Why these match"),
+    h("div", { class: "body" }, h("ul", { class: "evidence" }, ev.map((e) => h("li", {}, e))))));
+  return wrap;
+}
+
+function render() {
+  renderHeader();
+  renderSidebar();
+  renderList();
+}
+
+// ---------- actions ----------
+async function decide(keys, action, source) {
+  try {
+    await api("/api/decide", { action, source, items: keys.map((key) => ({ key })) });
+    await reload();
+    S.checked.clear();
+    render();
+    if (S.selected) {
+      const item = S.session.items.find((i) => i.key === S.selected);
+      renderDetail(item, S.details.get(S.selected) || null);
+    }
+    toast(`${keys.length} item${keys.length === 1 ? "" : "s"}: ${action === "use" ? useLabels(S.session.items.find((i) => i.key === keys[0]) || { state: "" })[source] || "use " + sideName(source) : action}`);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function decideSub(entry, action, side) {
+  try {
+    await api("/api/decide", { action, source: side, items: [{ key: entry.sub_key, fingerprint: entry.fingerprint }] });
+    S.details.delete(S.selected);
+    await reload();
+    render();
+    await select(S.selected);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function reload() { S.session = await api("/api/session"); }
+
+// ---------- keyboard ----------
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" && e.target.type === "search") {
+    if (e.key === "Escape") { e.target.blur(); }
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const items = visibleItems();
+  const idx = items.findIndex((i) => i.key === S.selected);
+  const cur = items[idx];
+  const go = (n) => { const next = items[Math.max(0, Math.min(items.length - 1, idx + n))]; if (next) select(next.key, true); };
+  switch (e.key) {
+    case "j": case "ArrowDown": e.preventDefault(); go(idx < 0 ? 0 : 1); break;
+    case "k": case "ArrowUp": e.preventDefault(); go(idx < 0 ? 0 : -1); break;
+    case "/": e.preventDefault(); $("search").focus(); break;
+    case "x": if (cur) { S.checked.has(cur.key) ? S.checked.delete(cur.key) : S.checked.add(cur.key); renderList(); } break;
+    case "1": if (cur) decideAndAdvance(cur, "use", "left"); break;
+    case "2": if (cur) decideAndAdvance(cur, "use", "right"); break;
+    case "d": if (cur) decideAndAdvance(cur, "different"); break;
+    case "i": if (cur) decideAndAdvance(cur, "ignore"); break;
+  }
+});
+
+async function decideAndAdvance(item, action, source) {
+  const items = visibleItems();
+  const idx = items.findIndex((i) => i.key === item.key);
+  const next = items[idx + 1] || items[idx - 1];
+  await decide([item.key], action, source);
+  if (S.view === "open" && next) select(next.key, true);
+}
+
+// ---------- boot ----------
+$("search").addEventListener("input", (e) => { S.search = e.target.value; renderList(); });
+$("refresh").addEventListener("click", async () => {
+  const b = $("refresh");
+  b.disabled = true; b.textContent = "Inspecting…";
+  try { S.session = await api("/api/refresh", {}); S.details.clear(); render(); toast("Both machines inspected again"); }
+  catch (e) { toast(e.message, true); }
+  finally { b.disabled = false; b.textContent = "Refresh"; }
+});
+
+(async () => {
+  try {
+    await reload(); render(); renderDetail(null);
+    const deep = new URLSearchParams(location.hash.slice(1)).get("item");
+    if (deep) { S.view = "any"; render(); select(deep, true); }
+  }
+  catch (e) { $("detail").replaceChildren(h("div", { class: "errors" }, e.message)); }
+})();
