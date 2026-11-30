@@ -211,6 +211,10 @@ def probe(requests: list[dict[str, Any]], home: Path, root: Path = Path("/"),
                         "tools": {t: runner.which(t) is not None for t in ("pacman", "dnf", "sudo", "stow", "systemctl")}})
         elif kind == "packages":
             out.append(_probe_packages(req, family, runner, refresh_metadata))
+        elif kind == "search":
+            from .repo import search
+            pkgs = [p for p in req.get("packages", []) if isinstance(p, dict)][:2000]
+            out.append(search(family, runner, pkgs, refresh_metadata))
         elif kind == "unit":
             unit = str(req.get("unit", ""))
             if not SAFE_NAME.match(unit):

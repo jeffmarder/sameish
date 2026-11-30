@@ -281,11 +281,32 @@ def render_session(cmp, items, show_all: bool = False, width: int | None = None)
     # Packages
     pk = [i for i in visible if i.area == "package"]
     body = []
+    from .availability import FAMILY_LABEL, reconcilability
     for side in ("left", "right"):
         g = [i for i in pk if i.state == f"only-{side}"]
-        if g:
-            body.append(f"  Only on {side_name[side]} ({len(g)}):")
-            body.extend(names(g))
+        if not g:
+            continue
+        dest = side_name["right" if side == "left" else "left"]
+        body.append(f"  Only on {side_name[side]} ({len(g)}):")
+        fam = FAMILY_LABEL.get(next((i.detail.get("source_family") for i in g), ""), side_name[side])
+        for kind, label in (("same-name", f"installable on {dest}"),
+                            ("other-name", f"installable on {dest} under another name"),
+                            ("possible", f"maybe available on {dest}"),
+                            ("not-available", f"not in {dest}'s repositories"),
+                            ("distro-specific", f"specific to {fam}"),
+                            ("unknown", "availability unknown")):
+            sub = [i for i in g if reconcilability(i) == kind]
+            if not sub:
+                continue
+            body.append(f"    {label[0].upper() + label[1:]} ({len(sub)}):")
+            if kind in ("other-name", "possible"):
+                for i in sub:
+                    av = i.detail.get("availability", {})
+                    sep = "->" if kind == "other-name" else "~"
+                    body.append(f"      {i.title} {sep} {' / '.join(av.get('candidates', [])[:3])}"
+                                f"  ({textwrap.shorten('; '.join(av.get('evidence', [])), 60, placeholder=' …')}){mark(i)}")
+            else:
+                body.extend(["  " + ln for ln in names(sub)])
     renamed = [i for i in pk if i.state.startswith(("renamed-on-", "chosen-both-renamed"))]
     if renamed:
         body.append(f"  Same software, different package names ({len(renamed)}):")

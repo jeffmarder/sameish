@@ -89,6 +89,34 @@ directories.
 - **Hidden** (shown with `--all`, always in JSON): machine identity and hardware
   layout, generated state, secrets. See `src/sameish/rules.py`.
 
+## Can a package be reconciled?
+
+For every package chosen on one machine and missing on the other, `compare` and
+the UI say which of these it is. It uses only each distribution's own metadata:
+
+- **Specific to its distribution.** It depends on the package manager (pacman/libalpm,
+  rpm/dnf), or its description names it or the distro (AUR, Pacman, RPM Fusion,
+  COPR…). Examples: paru, reflector, rpmconf, rpmfusion-*-release. A package that
+  only *ships* a pacman/dnf hook (e.g. needrestart) still counts as reconcilable if
+  the other side has it. Keeping these different is the natural choice.
+- **Installable**, or **installable under another name**: found in the other
+  machine's repositories by
+  - name;
+  - name with packaging suffixes and prefixes ignored (`-bin`, `-git`, `-devel`,
+    `python-`/`python3-`, `_` vs `-`);
+  - providing the same program (Arch: `pacman -F`);
+  - the same upstream project URL;
+  - a related name with a near-identical description (`fd` -> `fd-find`,
+    `sof-firmware` -> `alsa-sof-firmware`).
+- **Maybe available**: weaker or ambiguous evidence (e.g. several candidates).
+- **Not in the other machine's repositories**: can't be reconciled from there
+  (AUR, COPR or vendor packages, or software the other distro doesn't package).
+
+Lookups are cache-only. On Fedora they read the system's dnf cache
+(`/var/cache/libdnf5`) read-only, then the user's. `--refresh-metadata` lets dnf
+download metadata instead. The UI's "Can't reconcile" filter lists the last two
+groups, so they can be marked "keep different" in one go.
+
 ## Review sessions and decisions
 
 `compare` turns differences into **items** with stable keys (`package:fd`,

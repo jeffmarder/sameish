@@ -59,7 +59,7 @@ function toast(msg, error = false) {
 
 // ---------- item vocabulary ----------
 const AREAS = [
-  ["all", "Everything"], ["package", "Packages"], ["home", "Settings"],
+  ["all", "Everything"], ["package", "Packages"], ["irreconcilable", "↳ Can't reconcile"], ["home", "Settings"],
   ["service", "Services"], ["stow", "Stow links"],
 ];
 const VIEWS = [
@@ -72,22 +72,48 @@ function sideOf(item) {
   return m ? m[1] : null;
 }
 
+const FAMILY = { arch: "Arch Linux", fedora: "Fedora" };
+
+function reconcilability(item) {
+  const status = (item.detail.availability && item.detail.availability.status) || "unknown";
+  if (item.detail.distro_specific && item.detail.distro_specific.length &&
+      (item.detail.distro_specific_strong || !["same-name", "other-name"].includes(status))) return "distro-specific";
+  return status;
+}
+
+// [label, rank]: actionable groups first, irreconcilable ones last.
+function packageGroup(item) {
+  const side = sideOf(item), dest = sideName(other(side));
+  switch (reconcilability(item)) {
+    case "same-name": return [`Only on ${sideName(side)} — installable on ${dest}`, 1];
+    case "other-name": return [`Only on ${sideName(side)} — installable on ${dest} under another name`, 2];
+    case "possible": return [`Only on ${sideName(side)} — maybe available on ${dest}`, 3];
+    case "not-available": return [`Only on ${sideName(side)} — not in ${dest}'s repositories`, 7];
+    case "distro-specific": return [`Only on ${sideName(side)} — specific to ${FAMILY[item.detail.source_family] || sideName(side)}`, 8];
+    default: return [`Only on ${sideName(side)} — availability unknown`, 6];
+  }
+}
+
 function groupLabel(item) {
+  return groupInfo(item)[0];
+}
+
+function groupInfo(item) {
   const s = item.state;
   const side = sideOf(item);
   if (item.area === "package") {
-    if (s.startsWith("only-")) return `Only on ${sideName(side)}`;
-    if (s.startsWith("renamed-on-") || s === "chosen-both-renamed") return "Same software, different names";
-    if (s.startsWith("possible-on-")) return "Possibly the same software";
-    if (s.startsWith("dependency-on-")) return "Installed on both, chosen on one";
+    if (s.startsWith("only-")) return packageGroup(item);
+    if (s.startsWith("renamed-on-") || s === "chosen-both-renamed") return ["Same software, different names", 4];
+    if (s.startsWith("possible-on-")) return ["Possibly the same software", 5];
+    if (s.startsWith("dependency-on-")) return ["Installed on both, chosen on one", 9];
   }
   if (item.area === "home") {
-    if (s === "differs") return "Different on each machine";
-    return `Only on ${sideName(side)}`;
+    if (s === "differs") return ["Different on each machine", 1];
+    return [`Only on ${sideName(side)}`, 2];
   }
-  if (item.area === "service") return `Enabled only on ${sideName(side)}`;
-  if (item.area === "stow") return `Linked only on ${sideName(side)}`;
-  return s;
+  if (item.area === "service") return [`Enabled only on ${sideName(side)}`, 1];
+  if (item.area === "stow") return [`Linked only on ${sideName(side)}`, 1];
+  return [s, 99];
 }
 
 const AREA_LABEL = { package: "Packages", home: "Settings", service: "Services", stow: "Stow links" };
@@ -96,6 +122,15 @@ function metaLine(item) {
   const d = item.detail || {};
   if (item.area === "package") {
     if (item.state === "chosen-both-renamed") return "chosen on both machines";
+    if (item.state.startsWith("only-")) {
+      const av = d.availability || {};
+      const r = reconcilability(item);
+      if (r === "distro-specific") return d.distro_specific[0];
+      if (r === "other-name") return "as " + av.candidates.join(", ");
+      if (r === "possible") return "maybe " + av.candidates.slice(0, 3).join(", ");
+      if (r === "unknown" && av.reason) return av.reason;
+      return null;
+    }
     if (d.candidates && d.candidates.length && !item.state.startsWith("dependency-on-"))
       return (item.state.startsWith("possible") ? "maybe " : "as ") + d.candidates.slice(0, 3).join(", ");
     if (item.state.startsWith("dependency-on-")) return `a dependency on ${sideName(item.state.slice(14))}`;
@@ -130,7 +165,9 @@ function useLabels(item) {
   const side = sideOf(item);
   if (s.startsWith("only-") || s.startsWith("linked-only-")) {
     const has = side, lacks = other(side);
-    const noun = item.area === "service" ? "Enable" : item.area === "stow" ? "Link" : item.area === "package" ? "Install" : "Copy";
+    let noun = item.area === "service" ? "Enable" : item.area === "stow" ? "Link" : item.area === "package" ? "Install" : "Copy";
+    const av = item.detail.availability;
+    if (item.area === "package" && av && av.status === "other-name" && av.candidates.length === 1) noun = `Install ${av.candidates[0]}`;
     const undo = item.area === "service" ? "Disable" : item.area === "stow" ? "Unlink" : item.area === "package" ? "Remove" : "Remove";
     return {
       [has]: `${noun} on ${sideName(lacks)}`,
@@ -141,11 +178,22 @@ function useLabels(item) {
 }
 
 // ---------- rendering ----------
+function irreconcilable(i) {
+  return i.area === "package" && i.state.startsWith("only-") &&
+    ["distro-specific", "not-available"].includes(reconcilability(i));
+}
+
+function inArea(i, area) {
+  if (area === "all") return true;
+  if (area === "irreconcilable") return irreconcilable(i);
+  return i.area === area;
+}
+
 function visibleItems() {
   const q = S.search.toLowerCase();
   return S.session.items.filter((i) =>
     (S.view === "any" || i.view === S.view) &&
-    (S.area === "all" || i.area === S.area) &&
+    inArea(i, S.area) &&
     (!q || i.title.toLowerCase().includes(q) || (metaLine(i) || "").toLowerCase().includes(q)));
 }
 
@@ -176,7 +224,7 @@ function renderSidebar() {
   }
   nav.push(h("h4", {}, "Areas"));
   for (const [a, label] of AREAS) {
-    const count = items.filter((i) => (a === "all" || i.area === a) && (S.view === "any" || i.view === S.view)).length;
+    const count = items.filter((i) => inArea(i, a) && (S.view === "any" || i.view === S.view)).length;
     nav.push(h("button", { class: "navitem" + (S.area === a ? " active" : ""), onclick: () => { S.area = a; render(); } },
       h("span", {}, label), h("span", { class: "count" }, count)));
   }
@@ -193,13 +241,16 @@ function renderList() {
     return;
   }
   const groups = new Map();
+  const AREA_RANK = { package: 0, home: 1, service: 2, stow: 3 };
   for (const i of items) {
-    const g = (S.area === "all" ? AREA_LABEL[i.area] + " — " : "") + groupLabel(i);
-    if (!groups.has(g)) groups.set(g, []);
-    groups.get(g).push(i);
+    const [label, rank] = groupInfo(i);
+    const g = (S.area === "all" ? AREA_LABEL[i.area] + " — " : "") + label;
+    if (!groups.has(g)) groups.set(g, { rank: AREA_RANK[i.area] * 100 + rank, items: [] });
+    groups.get(g).items.push(i);
   }
   const out = [];
-  for (const [label, group] of groups) {
+  const ordered = [...groups.entries()].sort((a, b) => a[1].rank - b[1].rank);
+  for (const [label, { items: group }] of ordered) {
     const all = group.every((i) => S.checked.has(i.key));
     out.push(h("div", { class: "group" },
       h("input", { type: "checkbox", checked: all, "aria-label": `Select all: ${label}`, onclick: (e) => {
@@ -248,8 +299,18 @@ function statement(item) {
   switch (true) {
     case s === "differs": return `This setting exists on both machines with different content.`;
     case item.area === "home": return `This setting exists only on ${sideName(side)}.`;
-    case s.startsWith("only-") && item.area === "package":
-      return `Chosen on ${sideName(side)}; nothing providing it is installed on ${sideName(other(side))}.`;
+    case s.startsWith("only-") && item.area === "package": {
+      const dest = sideName(other(side)), av = d.availability || {};
+      const base = `Chosen on ${sideName(side)}; nothing providing it is installed on ${dest}. `;
+      switch (reconcilability(item)) {
+        case "distro-specific": return base + `It belongs to ${FAMILY[d.source_family] || sideName(side)}'s own tooling, so there is nothing to reconcile — keeping it different is the natural choice.`;
+        case "same-name": return base + `${dest}'s repositories have it under the same name.`;
+        case "other-name": return base + `${dest}'s repositories have it as ${av.candidates.join(", ")}.`;
+        case "possible": return base + `${dest}'s repositories might have it as ${av.candidates.join(" or ")}; check before installing.`;
+        case "not-available": return base + `It isn't in ${dest}'s repositories, so it can't be reconciled from there.`;
+        default: return base + `Whether ${dest} can install it is unknown${av.reason ? ` (${av.reason})` : ""}.`;
+      }
+    }
     case s.startsWith("renamed-on-"):
       return `Chosen on ${sideName(other(side))}; ${sideName(side)} has the same software as ${d.candidates.join(", ")}.`;
     case s === "chosen-both-renamed": return `Chosen on both machines under each distribution's own package name.`;
@@ -423,6 +484,19 @@ function packageDetail(item, detail) {
     return box;
   };
   const wrap = h("div", {}, h("div", { class: "pkgs" }, col("left"), col("right")));
+  const ds = item.detail.distro_specific || [];
+  if (ds.length) wrap.append(h("div", { class: "card" }, h("header", {}, `Specific to ${FAMILY[item.detail.source_family] || "its distribution"}`),
+    h("div", { class: "body" }, h("ul", { class: "evidence" }, ds.map((e) => h("li", {}, e))))));
+  const av = item.detail.availability;
+  if (av) {
+    const dest = sideName(other(item.state.startsWith("possible-on-") ? other(sideOf(item)) : sideOf(item)));
+    const lines = av.candidates && av.candidates.length
+      ? [h("li", {}, `${av.status === "same-name" ? "Same name" : av.status === "other-name" ? "Found as" : "Maybe"}: `, h("b", {}, av.candidates.join(", "))),
+        ...(av.evidence || []).map((e) => h("li", {}, e))]
+      : [h("li", {}, av.status === "not-available" ? "No matching package by name, program or upstream project." : (av.reason || "Not looked up."))];
+    wrap.append(h("div", { class: "card" }, h("header", {}, `In ${dest}'s repositories`),
+      h("div", { class: "body" }, h("ul", { class: "evidence" }, lines))));
+  }
   const ev = (item.detail && item.detail.evidence) || [];
   if (ev.length) wrap.append(h("div", { class: "card" }, h("header", {}, "Why these match"),
     h("div", { class: "body" }, h("ul", { class: "evidence" }, ev.map((e) => h("li", {}, e))))));

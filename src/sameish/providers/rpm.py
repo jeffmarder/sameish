@@ -17,7 +17,7 @@ from pathlib import Path
 from ..model import Classification, Coverage, Resource
 from ..rules import classify
 from ..runner import Runner
-from . import finish_index, index_path
+from . import finish_index, index_path, mark_distro_specific
 from .pacman import PacmanResult as ProviderResult
 from .pacman import _failure
 
@@ -30,6 +30,7 @@ DISTRO_REPOS = {
 }
 
 QF_PACKAGES = "%{NAME}\\t%{ARCH}\\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\t%{URL}\\t%{SUMMARY}\\n"
+QF_REQUIRES = "%{NAME}\\t[%{REQUIRENAME},]\\n"
 QF_FILES = "[%{=NAME}\\t%{FILENAMES}\\t%{FILEMODES:perms}\\t%{FILEFLAGS:fflags}\\n]"
 
 _VERIFY = re.compile(r"^(missing|[.?SM5DLUGTP]{9})\s+([cdglr]?)\s*(/.*?)(?: \(([^)]*)\))?$")
@@ -122,6 +123,15 @@ def collect(runner: Runner, root: Path) -> tuple[ProviderResult, dict[str, str] 
         out.warnings.append(_failure(files) + "; /etc file ownership unknown")
 
     out.package_index = finish_index(index, {p["name"]: p["url"] for p in packages})
+    chosen = sorted({r.attrs.get("name") or r.id for r in out.resources
+                     if r.kind == "package" and r.status == "explicit"})
+    depends: dict[str, list[str]] = {}
+    if chosen:
+        req = runner.run(["rpm", "-q", "--qf", QF_REQUIRES, "--", *chosen])
+        for line in req.stdout.splitlines():
+            name, _, reqs = line.partition("\t")
+            depends[name] = [x.split(" ")[0] for x in reqs.split(",") if x]
+    mark_distro_specific(out.resources, "fedora", out.package_index, depends)
 
     verify = runner.run(["rpm", "-Va", "--configfiles"])
     # rpm -V exits 1 when any file differs; that is the normal case.

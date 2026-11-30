@@ -143,42 +143,38 @@ def _plan_package(plan: Plan, item: Item, src: str, inv, pkg_requests) -> None:
 
 
 def _resolve_packages(plan: Plan, pkg_requests, inv, machines, refresh: bool) -> None:
+    from .availability import FAMILY_LABEL, enrich
+
     for dest, reqs in pkg_requests.items():
         if not reqs:
             continue
-        wanted = []
+        missing = [item for item, _ in reqs if "availability" not in item.detail]
+        if missing:
+            plan.notes.extend(enrich(missing, inv, machines, refresh))
         for item, src in reqs:
-            name = (item.left if src == "left" else item.right or {}).get("chosen", item.title)
-            entry = inv[src].get("package_index", {}).get(name, {})
-            paths = [f"/usr/bin/{b}" for b in entry.get("bins", [])[:3]]
-            foreign = _packages(inv[src]).get(name, {}).get("attrs", {}).get("foreign")
-            wanted.append((item, name, paths, foreign))
-        req = {"kind": "packages", "names": sorted({w[1] for w in wanted if SAFE_NAME.match(w[1])}),
-               "paths": sorted({p for w in wanted for p in w[2]})}
-        try:
-            osinfo, found = machines[dest].probe([{"kind": "os"}, req], refresh_metadata=refresh)
-        except Exception as exc:  # noqa: BLE001 - report, don't crash the preview
-            found, osinfo = {"error": str(exc), "available": [], "providers": {}}, {"family": "?"}
-        for item, name, paths, foreign in wanted:
+            av = item.detail.get("availability") or {"status": "unknown", "reason": "not looked up"}
+            name = av.get("source_name") or item.title
             op = Op(item.key, dest, "package-install", f"install {name}", privileged=True,
-                    params={"family": osinfo.get("family"), "source_name": name})
-            if name in found.get("available", []):
-                op.params["names"] = [name]
+                    params={"family": av.get("family"), "source_name": name, "names": []})
+            status, cands = av.get("status"), av.get("candidates", [])
+            from .availability import reconcilability
+            specific = item.detail.get("distro_specific")
+            if specific and reconcilability(item) == "distro-specific":
+                fam = FAMILY_LABEL.get(item.detail.get("source_family"), "its distribution")
+                op.status, op.reason = "unsupported", f"specific to {fam}: " + "; ".join(specific)
+            elif status in ("same-name", "other-name") and len(cands) == 1:
+                op.params["names"] = cands
+                if cands[0] != name:
+                    op.summary = f"install {cands[0]} (as {name}: {'; '.join(av.get('evidence', []))})"
+            elif status in ("other-name", "possible"):
+                op.status = "needs-review"
+                op.reason = f"maybe {' or '.join(cands[:4])} ({'; '.join(av.get('evidence', []))})"
+            elif status == "not-available":
+                op.status, op.reason = "unsupported", "not in the destination's repositories"
+                if av.get("source_foreign"):
+                    op.reason += " (it came from AUR or a third-party repository on the source)"
             else:
-                providers = sorted({p for path in paths for p in found.get("providers", {}).get(path, [])})
-                if len(providers) == 1:
-                    op.params["names"] = providers
-                    op.summary = f"install {providers[0]} (provides {name}'s programs)"
-                elif providers:
-                    op.status, op.reason = "needs-review", f"several packages could provide it: {', '.join(providers)}"
-                    op.params["names"] = []
-                elif found.get("error"):
-                    op.status, op.reason = "blocked", found["error"]
-                else:
-                    op.status = "unsupported"
-                    op.reason = "not found in the destination's repositories"
-                    if foreign:
-                        op.reason += " (it came from AUR or a third-party repository on the source)"
+                op.status, op.reason = "blocked", av.get("reason") or "availability unknown"
             plan.ops.append(op)
 
 

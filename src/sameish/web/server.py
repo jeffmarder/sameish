@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from ..availability import enrich
 from ..compare import compare
 from ..content import ContentError, compare_setting, read_setting
 from ..session import DecisionStore, Item, apply_decisions, build_items, save_last_session
@@ -35,9 +36,11 @@ def _fp(*parts: Any) -> str:
 class App:
     """Session state shared by request handlers."""
 
-    def __init__(self, left_spec: str, right_spec: str, loader) -> None:
+    def __init__(self, left_spec: str, right_spec: str, loader, machines=None, refresh_metadata: bool = False) -> None:
         self.specs = (left_spec, right_spec)
         self.loader = loader
+        self.machines = machines or {"left": None, "right": None}
+        self.refresh_metadata = refresh_metadata
         self.lock = threading.Lock()
         self.content_cache: dict[tuple[str, str], dict[str, Any]] = {}
         self.refresh()
@@ -49,6 +52,7 @@ class App:
         items = build_items(cmp)
         store = DecisionStore.for_peers(cmp.left, cmp.right)
         apply_decisions(items, store)
+        cmp.notes.extend(enrich(items, {"left": inv_l, "right": inv_r}, self.machines, self.refresh_metadata))
         save_last_session(cmp, items)
         with self.lock:
             self.inv = {"left": inv_l, "right": inv_r}
@@ -266,14 +270,15 @@ def make_handler(app: App, token: str, port_ref: list[int]):
     return Handler
 
 
-def serve(left: str, right: str | None, open_browser: bool = True, port: int = 0) -> int:
-    from ..cli import _load_side
+def serve(left: str, right: str | None, open_browser: bool = True, port: int = 0,
+          refresh_metadata: bool = False) -> int:
+    from ..cli import _load_side, _machines_or_none
     from ..compare import InventoryError
 
     left, right = ("local", left) if right is None else (left, right)
     print("sameish: comparing machines (this can take a minute)...", file=sys.stderr)
     try:
-        app = App(left, right, _load_side)
+        app = App(left, right, _load_side, _machines_or_none(left, right), refresh_metadata)
     except (InventoryError, TransportError, OSError, ValueError) as exc:
         print(f"sameish: {exc}", file=sys.stderr)
         return 1

@@ -96,7 +96,8 @@ def match_package(name: str, entry: dict[str, Any], other: dict[str, dict[str, A
             score = max(score, 90 if same_url else 70 if primary else 40)
             why.append("runs " + ", ".join(sorted(shared_bins)[:3]))
         if same_url:
-            score = max(score, 60 if not (shared_apps or shared_bins) else score)
+            from .repo import related_names
+            score = max(score, 75 if related_names(name, cand) else 60)
             why.append("same upstream")
         if score:
             scored[cand] = (score, why)

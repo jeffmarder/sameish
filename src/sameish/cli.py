@@ -34,6 +34,8 @@ def main(argv: list[str] | None = None) -> int:
     p_compare.add_argument("right", nargs="?", help="as LEFT; with one argument, LEFT is compared to this machine")
     p_compare.add_argument("--json", action="store_true", help="emit the review items as JSON")
     p_compare.add_argument("--all", action="store_true", help="also show accepted and ignored items")
+    p_compare.add_argument("--refresh-metadata", action="store_true",
+                           help="let dnf download repository metadata for availability lookups (network)")
 
     p_decide = sub.add_parser(
         "decide",
@@ -52,6 +54,8 @@ def main(argv: list[str] | None = None) -> int:
     p_ui.add_argument("right", nargs="?", help="as LEFT; with one argument, LEFT is compared to this machine")
     p_ui.add_argument("--no-browser", action="store_true", help="print the URL instead of opening a browser")
     p_ui.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: any free port)")
+    p_ui.add_argument("--refresh-metadata", action="store_true",
+                      help="let dnf download repository metadata for availability lookups (network)")
 
     for name, help_text in (("plan", "preview what your decisions would change (read-only)"),
                             ("apply", "carry out your decisions (asks before changing anything)")):
@@ -117,7 +121,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "ui":
         from .web.server import serve
-        return serve(args.left, args.right, open_browser=not args.no_browser, port=args.port)
+        return serve(args.left, args.right, open_browser=not args.no_browser, port=args.port,
+                     refresh_metadata=args.refresh_metadata)
     return 2
 
 
@@ -140,6 +145,7 @@ def _load_side(spec: str) -> dict:
 
 
 def _compare(args) -> int:
+    from .availability import enrich
     from .compare import InventoryError, compare
     from .render import render_session
     from .session import DecisionStore, apply_decisions, build_items, save_last_session
@@ -155,6 +161,8 @@ def _compare(args) -> int:
     items = build_items(result)
     store = DecisionStore.for_peers(result.left, result.right)
     apply_decisions(items, store)
+    result.notes.extend(enrich(items, {"left": a, "right": b}, _machines_or_none(left, right),
+                               args.refresh_metadata))
     save_last_session(result, items)
     if args.json:
         json.dump({"schema": "sameish.session/0", "left": result.left, "right": result.right,
@@ -239,6 +247,7 @@ def _machine_for(spec: str):
 
 def _plan_or_apply(args) -> int:
     from .apply import apply_plan
+    from .availability import enrich
     from .compare import InventoryError, compare
     from .plan import build_plan
     from .render import render_plan
@@ -257,6 +266,8 @@ def _plan_or_apply(args) -> int:
     store = DecisionStore.for_peers(cmp.left, cmp.right)
     apply_decisions(items, store)
     print("sameish: checking the plan against both machines...", file=sys.stderr)
+    planned = [i for i in items if i.view == "planned"]
+    cmp.notes.extend(enrich(planned, {"left": a, "right": b}, machines, args.refresh_metadata))
     plan = build_plan(cmp, items, store.decisions, {"left": a, "right": b}, machines,
                       refresh_metadata=args.refresh_metadata)
     if args.command == "plan" and args.json:
@@ -282,3 +293,13 @@ def _plan_or_apply(args) -> int:
     failed = [o for o in outcomes if not o.ok]
     print(f"\n{ok} done, {len(failed)} failed." + (" Run `sameish compare` to see where things stand." if outcomes else ""))
     return 1 if failed else 0
+
+
+def _machines_or_none(left: str, right: str) -> dict:
+    out = {}
+    for side, spec in (("left", left), ("right", right)):
+        try:
+            out[side] = _machine_for(spec)
+        except ValueError:
+            out[side] = None
+    return out

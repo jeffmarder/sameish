@@ -175,44 +175,45 @@ def test_write_files_guards(tmp_path):
 
 
 def test_package_and_service_ops(world):
-    cmp, items, store, inv, _ = session(world)
+    from sameish.repo import DNF_ROOT_CACHE
     from sameish.session import Item
 
-    def runner_for(available, providers):
-        res = {}
-        for n in ("fzf", "lazygit", "ghostty"):
-            res[("dnf", "-C", "repoquery", "--available", "--qf", "%{name}\n", "--", "fzf", "ghostty", "lazygit")] = \
-                CommandResult((), 0, "\n".join(available) + "\n", "")
-        for path, provs in providers.items():
-            res[("dnf", "-C", "repoquery", "--available", "--qf", "%{name}\n", "--whatprovides", path)] = \
-                CommandResult((), 0, "\n".join(provs) + "\n", "")
-        res[("systemctl", "list-unit-files", "libvirtd.service", "--no-legend", "--no-pager")] = \
-            CommandResult((), 0, "", "")
-        return FixtureRunner(res, tools={"dnf", "systemctl"})
-
+    cmp, items, store, inv, _ = session(world)
+    index = "\n".join([
+        "fzf\thttps://github.com/junegunn/fzf\tCommand-line fuzzy finder",
+        "golang-github-jesseduffield-lazygit\thttps://github.com/jesseduffield/lazygit\tSimple terminal UI for git",
+    ]) + "\n"
+    argv = ("dnf", "repoquery", "-C", *DNF_ROOT_CACHE, "--available", "--qf", "%{name}\t%{url}\t%{summary}\n")
+    res = {argv: CommandResult((), 0, index, ""),
+           ("systemctl", "list-unit-files", "libvirtd.service", "--no-legend", "--no-pager"): CommandResult((), 0, "", "")}
     rroot = world["right"][0]
     (rroot / "etc" / "os-release").write_text("ID=fedora\nNAME=Fedora\n")
-    right = FakeMachine(world["right"][1], rroot, runner_for(["fzf"], {"/usr/bin/lazygit": ["golang-lazygit"]}))
+    right = FakeMachine(world["right"][1], rroot, FixtureRunner(res, tools={"dnf", "systemctl"}))
     machines = {"left": FakeMachine(world["left"][1], world["left"][0]), "right": right}
     mk = cmp.left["machine_key"]
-    inv["left"]["package_index"] = {"fzf": {"bins": ["fzf"]}, "lazygit": {"bins": ["lazygit"]},
-                                    "ghostty": {"bins": ["ghostty"]}}
+    inv["left"]["package_index"] = {"fzf": {"url": "https://github.com/junegunn/fzf"},
+                                    "lazygit": {"url": "https://github.com/jesseduffield/lazygit"},
+                                    "ghostty": {"url": "https://ghostty.org"}}
+    inv["left"]["resources"].append({"kind": "package", "id": "paru", "attrs": {
+        "distro_specific": ["depends on the package manager (pacman)"]}})
+    inv["left"]["host"]["os"] = {"ID": "arch"}
     pk = lambda n: Item(key=f"package:{n}", area="package", title=n, state="only-left",  # noqa: E731
                         left={"chosen": n}, right=None, view="planned", decision={"action": "use", "source": mk})
     sv = lambda u: Item(key=f"service:{u}", area="service", title=u, state="only-left",  # noqa: E731
                         left={"enabled": True}, right=None, view="planned", decision={"action": "use", "source": mk})
-    items = [pk("fzf"), pk("lazygit"), pk("ghostty"), sv("libvirtd.service"), sv("sshd.service")]
+    items = [pk("fzf"), pk("lazygit"), pk("ghostty"), pk("paru"), sv("libvirtd.service"), sv("sshd.service")]
     plan = build_plan(cmp, items, {}, inv, machines)
     ops = {o.item: o for o in plan.ops}
     assert ops["package:fzf"].params["names"] == ["fzf"] and ops["package:fzf"].status == "ready"
-    assert ops["package:lazygit"].params["names"] == ["golang-lazygit"]
+    assert ops["package:lazygit"].params["names"] == ["golang-github-jesseduffield-lazygit"]
     assert ops["package:ghostty"].status == "unsupported"
+    assert ops["package:paru"].status == "unsupported" and "specific to Arch Linux" in ops["package:paru"].reason
     assert ops["service:libvirtd.service"].status == "blocked"  # unit not installed there
     assert ops["service:sshd.service"].status == "blocked"  # protected: remote access
     assert command_preview(Op("", "right", "package-install", "", privileged=True,
                               params={"family": "fedora", "names": ["fzf"]})) == "sudo dnf install -- fzf"
     apply_plan(plan, machines, echo=lambda s: None)
-    assert right.commands == [(True, ["dnf", "install", "--", "fzf", "golang-lazygit"])]
+    assert right.commands == [(True, ["dnf", "install", "--", "fzf", "golang-github-jesseduffield-lazygit"])]
 
 
 def test_failed_command_stops(world):

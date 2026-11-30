@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from ..model import Classification, Coverage, Resource
 from ..rules import classify
 from ..runner import CommandResult, Runner
-from . import finish_index, index_path
+from . import finish_index, index_path, mark_distro_specific
 
 C = Classification
 
@@ -30,6 +30,7 @@ class PackageInfo:
     url: str = ""
     description: str = ""
     backups: list[tuple[str, str]] = field(default_factory=list)  # (path, status)
+    depends: list[str] = field(default_factory=list)
 
 
 def _blocks(text: str) -> list[dict[str, list[str]]]:
@@ -83,6 +84,8 @@ def parse_qii(text: str) -> list[PackageInfo]:
                 url="" if url == "None" else url,
                 description=" ".join(block.get("Description", [""])).strip(),
                 backups=backups,
+                depends=[re.split(r"[<>=:]", d)[0] for d in " ".join(block.get("Depends On", [])).split()
+                         if d != "None"],
             )
         )
     return packages
@@ -161,6 +164,7 @@ def collect(runner: Runner) -> PacmanResult:
     else:
         out.warnings.append(_failure(ql) + "; /etc file ownership unknown")
     out.package_index = finish_index(index, {p.name: p.url for p in packages})
+    mark_distro_specific(out.resources, "arch", out.package_index, {p.name: p.depends for p in packages})
     return out
 
 
