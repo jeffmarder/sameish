@@ -1,252 +1,179 @@
-# Sameish
+# sameish
 
-Discover what makes a Linux machine yours, and keep several machines same-ish.
-See [DESIGN.md](DESIGN.md) for the full design.
+**Keep your Linux machines the same-ish, without the discipline.**
 
-Status: read-only discovery and comparison for Arch and Fedora. Nothing here writes to the system.
+You have a laptop and a desktop (or three machines). You install things, tweak settings
+and enable services wherever you happen to be working. Over weeks they drift apart. That's
+fine, and it's normal. Then one day you want them back in line, so you open Sameish and:
 
-## Usage
+- **see** how the machines drifted: packages, config files, settings, services;
+- **drill into** any difference, down to the individual key in a KDE config file;
+- **cherry-pick** what should be the same and which machine has the version you want;
+- **leave alone** what should stay different;
+- **apply** it, with a preview first and backups of anything it overwrites.
+
+Then you go back to using your machines normally.
+
+![Sameish showing what drifted between a laptop and a desktop](docs/screenshots/overview.png)
+
+## Who it's for, and who it isn't
+
+Sameish is for people who **don't want to manage their machines deliberately**. You don't
+have to commit every change to a dotfiles repo, run everything through `chezmoi`, or
+rebuild from a Nix flake. You just use your computers, and when the drift starts to bug
+you, you get it back under control in one sitting.
+
+Dotfile managers also stop at dotfiles. Sameish looks at what you actually installed and
+enabled too. It works **across distributions**, so an Arch laptop and a Fedora desktop can
+be reconciled, and it knows that `fd` on one is `fd-find` on the other.
+
+**It isn't for everyone.** If you want exact, reproducible, declared state on every
+machine, you'll be happier with tools built for that discipline: a git repo with GNU Stow,
+[chezmoi](https://www.chezmoi.io/), Ansible, or [Nix](https://nixos.org/)/Home Manager.
+Sameish is deliberately *same-ish*. It doesn't promise identical machines, and it never
+treats either machine as the authority.
+
+## What it looks like
+
+**Drift since you last synced.** Sameish remembers what both machines last agreed on, so it
+can tell you *which* machine changed something and suggest carrying the change over.
+
+![A setting changed on the laptop since the last sync, with a suggested direction](docs/screenshots/drift.png)
+
+**Down to the key.** For INI-style (KDE), TOML, JSON and `key=value` files you see only the
+keys that differ, with window sizes, recent files and timestamps folded away. Click a value
+to choose that machine's version of just that key. Other files get a side-by-side diff.
+
+![Key-by-key differences in kdeglobals](docs/screenshots/keys.png)
+
+**Packages across distributions.** For anything installed on only one machine, Sameish
+looks in the other machine's own repositories. It tries the same name, a packaging variant,
+the same program, the same upstream project, and finally a related name with a
+near-identical description. It also tells you plainly when something can't be
+reconciled: it's specific to one distribution (paru, reflector, rpmconf) or the other
+distribution doesn't package it. When metadata can't tell (`vulkan-radeon` vs
+`mesa-vulkan-drivers`), you confirm the counterpart once and Sameish remembers it.
+
+![fd on Arch is installable as fd-find on Fedora](docs/screenshots/package.png)
+
+**Plan, then apply.** Every change is checked against the machine it will run on before you
+confirm. Package managers keep their own confirmation and sudo prompts.
+
+![The plan: what would change on each machine](docs/screenshots/plan.png)
+
+It has a dark mode too.
+
+![Dark mode](docs/screenshots/keys-dark.png)
+
+## Try it
+
+You need Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 
 ```sh
-uv run sameish inspect          # human summary; hides machine-specific, generated, sensitive items
-uv run sameish inspect --all    # include hidden categories
-uv run sameish inspect --json   # versioned inventory (schema sameish.inventory/0)
-uv run sameish inspect --no-home  # skip home directory discovery
-uv run sameish ui HOST          # review in your browser (local web UI, like fish_config)
-uv run sameish compare HOST     # this machine vs an SSH host (nothing installed there)
-uv run sameish compare A.json B.json   # two saved inventories; 'local' means this machine
-uv run sameish decide use HOST ITEM...  # plan: make ITEM the same, HOST has the wanted version
-uv run sameish decide different ITEM... # intentional difference (resurfaces if either side changes)
-uv run sameish decide ignore ITEM...    # never show again;  `decide clear ITEM...` undoes
-uv run sameish decisions                # decisions for the machines in the last comparison
-uv run sameish plan HOST                # preview what your decisions would change (read-only)
-uv run sameish apply HOST               # carry them out (asks first; --allow-removals for removals)
-uv run pytest                   # fixture tests (no live system access)
+git clone <this repository> sameish && cd sameish
+uv run sameish ui --demo          # two made-up machines; changes nothing real
 ```
 
-## What `compare` does today
+The demo builds a laptop and a desktop in a temporary directory. Everything works there,
+including apply, which only writes inside that directory and simulates package installs.
 
-Compares two inventories (this machine, a saved `inspect --json`, or an SSH host).
-For an SSH host, the stdlib-only package is zipped in memory, streamed over `ssh`
-stdin into a temp directory, run with the remote `python3` (>= 3.12), and deleted.
-Your normal OpenSSH config applies; agent forwarding is off.
+To install the `sameish` command for real use:
 
-- **Home settings**: compared by content fingerprint per file. Matching settings
-  are counted, not listed; app defaults cancel out when both machines run the same
-  app. Settings that exist on only one machine are listed. Values are never shown.
-- **Stow packages** linked on one machine only, and **services** enabled on one only.
-- **Packages**: each package chosen on one machine is matched against *everything*
-  installed on the other (so a dependency counts as present), using the same name,
-  shared desktop app ids, shared executables and upstream URLs. There is no mapping
-  database. A match where the package's own program is missing is reported as a
-  "possible" match, not a full one. Packages that aren't installed on the other
-  machine at all are listed separately. Available-but-not-installed candidates
-  (repository search on the other machine) are not looked up yet.
+```sh
+uv tool install .
+```
 
-## What `inspect` does today
+## Use it
 
-On Arch it runs only `pacman -Qii`, `pacman -Qqm` and `pacman -Ql` and reads
-`/var/log/pacman.log`. On Fedora (conventional, not rpm-ostree) it runs only `rpm -qa`
-queries, `rpm -Va --configfiles` and `dnf history list/info --json`, and reads dnf5's
-`packages.toml`. All commands run with `LC_ALL=C`. It also reads `/etc` metadata. It never reads file contents, follows symlinks, crosses
-filesystem/btrfs subvolume boundaries, or enters `.snapshots`/`.git`/Timeshift
-directories.
+```sh
+sameish inspect                   # what makes this machine yours (read-only)
+sameish ui my-desktop             # review this machine vs another, in your browser
+```
 
-- **Packages you chose**: explicit packages you named on a pacman command line on the
-  live system, plus foreign packages (not in any sync repo; may be AUR, local builds, or
-  packages dropped from repos). Packages the installer chose are collapsed; `--all`
-  lists them grouped by installer step, so archinstall "additional packages" stay
-  visible as their own group.
-- **Fedora equivalents**: install reasons from dnf5 (`User`, `External User`); packages
-  from third-party repositories (from dnf history) play the role of foreign packages;
-  config changes from `rpm -V`, keeping content changes, permission-only changes,
-  unreadable files and truly missing files apart.
-- **Provenance from package history**: on Arch, installer runs are recognised by
-  targeting another root (`-r /mnt`). On Fedora, leading image-build or installer
-  transactions in dnf history play that role, and only install-type commands count
-  as requests (`dnf upgrade` also marks new kernels as "User"). Anaconda's log times
-  mark when installation finished. File modification times are matched to pacman command windows:
-  files last written during installation or by package hooks/scriptlets are hidden.
-- **Config changed from package defaults**: package backup files whose checksum
-  differs from the package database.
-- **Config added outside packages**: unowned files, directories (reported once
-  with a file count) and symlinks under `/etc`.
-- **Needs review**: `.pacnew`/`.pacsave` files and missing package config files.
-- **Services enabled**: unowned unit links in `/etc/systemd/{system,user}`, one per unit.
-- **Couldn't check**: unreadable without privileges. Unknown, not unmodified.
-  Summarised by package unless `--all`.
-- **Home config** (runs on any distro): top-level dotfiles and the first level of
-  `~/.config` only.
-  - Symlinks into a Stow-style folder (`~/.dotfiles/<pkg>/...`) are reported as
-    managed by you, with the packages linked and not linked on this machine.
-  - A live file that also exists in an unlinked Stow package is flagged for review
-    (identical or different).
-  - Dotfiles are compared with their `/etc/skel` originals by digest.
-  - Browser/Electron profiles, keys, credentials, history, caches and toolchains
-    are excluded without being read.
-  - Everything else is **unclassified**: present, but without a baseline to tell
-    your changes from app defaults. It is never labelled a customization.
-- **Hidden** (shown with `--all`, always in JSON): machine identity and hardware
-  layout, generated state, secrets. See `src/sameish/rules.py`.
+`my-desktop` is anything `ssh` understands: an alias from `~/.ssh/config`, or
+`user@host`. **Nothing needs to be installed on the other machine** except `python3`
+(3.12+). Sameish streams itself over SSH for each run and leaves nothing behind.
 
-## Can a package be reconciled?
+The UI opens in your browser, served only to your own machine, in the spirit of
+`fish_config`. Decide item by item (keyboard: `j`/`k`, `1`/`2`, `d`, `i`, `s`), or in bulk.
+When you're ready, **Plan & apply**. Prompts from `sudo` and the package managers appear
+in the terminal running `sameish ui`.
 
-For every package chosen on one machine and missing on the other, `compare` and
-the UI say which of these it is. It uses only each distribution's own metadata:
+Everything is also available from the terminal:
 
-- **Specific to its distribution.** It depends on the package manager (pacman/libalpm,
-  rpm/dnf), or its description names it or the distro (AUR, Pacman, RPM Fusion,
-  COPR…). Examples: paru, reflector, rpmconf, rpmfusion-*-release. A package that
-  only *ships* a pacman/dnf hook (e.g. needrestart) still counts as reconcilable if
-  the other side has it. Keeping these different is the natural choice.
-- **Installable**, or **installable under another name**: found in the other
-  machine's repositories by
-  - name;
-  - name with packaging suffixes and prefixes ignored (`-bin`, `-git`, `-devel`,
-    `python-`/`python3-`, `_` vs `-`);
-  - providing the same program (Arch: `pacman -F`);
-  - the same upstream project URL;
-  - a related name with a near-identical description (`fd` -> `fd-find`,
-    `sof-firmware` -> `alsa-sof-firmware`).
-- **Maybe available**: weaker or ambiguous evidence (e.g. several candidates).
-- **Not in the other machine's repositories**: can't be reconciled from there
-  (AUR, COPR or vendor packages, or software the other distro doesn't package).
+```sh
+sameish compare my-desktop        # the same review, as text
+sameish decide use laptop htop    # make htop's settings like the laptop's
+sameish decide different paru     # intentionally different
+sameish plan my-desktop           # preview (read-only)
+sameish apply my-desktop          # carry it out (asks first)
+sameish same arch:vulkan-radeon fedora:mesa-vulkan-drivers   # confirm a counterpart
+```
 
-Lookups are cache-only. On Fedora they read the system's dnf cache
-(`/var/cache/libdnf5`) read-only, then the user's. `--refresh-metadata` lets dnf
-download metadata instead. The UI's "Can't reconcile" filter lists the last two
-groups, so they can be marked "keep different" in one go.
+## What it looks at
 
-### When metadata can't tell: confirm it yourself
+| Area | What | How |
+|---|---|---|
+| Packages | what *you* chose, not dependencies or what the installer picked | install reasons plus `pacman.log` / dnf history |
+| System config | `/etc` files changed from the package defaults, and files packages don't own | package checksums (`pacman`, `rpm -V`) |
+| Services | units you enabled | links in `/etc/systemd` |
+| Home | dotfiles and `~/.config` | content fingerprints; drill-down on demand |
+| Stow | settings managed by GNU Stow | compared by their source file; writes go to the source |
 
-Some packages are the same software with nothing in common in their metadata
-(`vulkan-radeon` ↔ `mesa-vulkan-drivers`, `postgresql-libs` ↔ `libpq`), and some matches
-are ambiguous (`noto-fonts-cjk` → several Fedora font packages). Confirm them once:
+What makes this machine *yours* is told apart from what came with it, using each
+distribution's own metadata. Installer choices (archinstall, Anaconda, image builds) and
+files written by package hooks are recognised and set aside. There's no mapping database
+between distributions; matching uses each side's metadata. A small set of built-in rules
+covers the rest: package-manager tooling, generated files, and where secrets live.
 
-- in the UI: the package's "Counterpart on …" card. Confirm a suggestion, or search the
-  other machine's repositories and installed packages and pick one or more;
-- or on the command line: `sameish same arch:vulkan-radeon fedora:mesa-vulkan-drivers`.
-  `sameish equivalences` lists them; `--forget` removes one.
+## Safety
 
-Confirmations live in `$XDG_STATE_HOME/sameish/equivalences.json`, per distribution rather
-than per machine, so they apply to every Arch/Fedora pair. They override guessing in
-compare, availability, plan and apply. They're a record of your decisions; nothing is
-shipped or inferred.
+- **Read-only until you apply.** `inspect`, `compare`, `ui` and `plan` change nothing.
+- **Secrets stay put.** Keys, credentials, shell history, browser and Electron profiles
+  are never read or copied. In the UI, anything that looks like a password or token is
+  redacted before it's shown. When you apply a copy of a setting, that file travels
+  as-is over your own SSH connection.
+- **Every write is checked first.** A file that changed since the plan is not
+  overwritten. The previous version is backed up under
+  `~/.local/state/sameish/backups/`. Writes are atomic and never go through symlinks.
+- **Removals are opt-in.** Removing packages, files or services needs an explicit flag.
+- **Connectivity is protected.** Units that could cut you off (sshd, NetworkManager,
+  firewalls, VPNs) are never changed automatically.
+- **Plain SSH.** Your normal OpenSSH config, keys and host verification. No agent
+  forwarding, no daemon, no server, no account, no telemetry.
 
-## Stow-managed settings
+Sameish keeps its own state (decisions, the last agreed state, confirmed equivalences,
+backups) in `~/.local/state/sameish/`.
 
-A setting reached through a GNU Stow link is compared by its source's content, so it
-lines up with a plain copy on the other machine. Links are followed only when their
-target is a real path inside your home, with no further symlinks. The UI tags such
-settings ("Stow on archlinux") and names the package and source. Writes to a
-Stow-managed side go to the source file in your dotfiles repo (reviewable with
-`git diff`), never through the link. Deleting Stow-managed files is left to you.
+## Status and limits
 
-## Review sessions and decisions
+Sameish is young and opinionated. It's built for one person's real workflow (an Arch
+laptop and a Fedora desktop) and is now shared in case it's useful to you.
 
-`compare` turns differences into **items** with stable keys (`package:fd`,
-`home:~/.config/htop`, `service:libvirtd.service`, `stow:helix`). This item model is
-what a future TUI or local web UI will work on; `compare --json` emits it.
+- **Distributions:** Arch Linux and conventional Fedora (not rpm-ostree/Silverblue).
+  Home settings are compared on any distribution.
+- **Two machines at a time.** Three machines work as pairs.
+- **Settings:** the top level of `~/.config` and your dotfiles. App defaults can't be
+  known in general, so on a single machine most settings are "present"; comparing two
+  machines is where differences become meaningful.
+- **Not yet covered:** Flatpak, software installed outside the package manager
+  (`~/.local/bin`, `cargo`, `uv tool`, `mise`), GSettings/dconf values, `~/.local`.
 
-Decisions are stored per pair of machines in `$XDG_STATE_HOME/sameish` (mode 0700/0600),
-keyed by a hash of each machine's `/etc/machine-id`, so they follow the machines
-regardless of hostname or which side runs the comparison. Each decision records a
-fingerprint of both sides. When anything changes, the item comes back as
-"changed since you decided". `use` decisions are plans only: nothing applies them yet.
+## More detail
 
-## The review UI
+[How Sameish works](docs/how-it-works.md) covers the details: what each command
+inspects, how packages are matched, drift and agreements, Stow handling, and exactly
+what apply does.
 
-`sameish ui HOST` compares this machine with HOST, then serves a local page on
-127.0.0.1 (random port, random token in the URL; Host header checked; JSON-only
-POSTs) and opens your browser. Ctrl-C stops it.
+## Development
 
-- Sidebar: review state (to review, changed since decided, planned, kept different,
-  ignored) and areas (packages, settings, services, Stow links).
-- List: grouped by what kind of difference it is. Use the checkboxes and the bulk bar
-  to decide many items at once.
-- Detail:
-  - Packages: both machines side by side, with the evidence for a match.
-  - Settings: fetched on demand from both machines (secrets redacted, excluded
-    paths refused, size-capped). Key/value files (KDE/INI, JSON, TOML, `key=value`)
-    are compared key by key, with likely app-state keys collapsed. Click a value to
-    choose that machine's value for that key. Other files get a side-by-side diff.
-- **Plan & apply** (header button, or `#plan`): the same plan as `sameish plan`, checked
-  against both machines, with sudo/removal badges, reasons and exact commands. "Include
-  removals" is opt-in. Apply asks for confirmation, then runs one machine at a time with
-  a live log. Package managers and sudo prompt in the terminal running `sameish ui`,
-  and the page tells you when a command is waiting there. Afterwards both machines are
-  inspected again. Changing any decision invalidates the reviewed plan.
-- Buttons say what will happen ("Install on desktop", "Remove on laptop",
-  "Use laptop's"). Decisions are plans; nothing is applied yet.
-- Keys: `j`/`k` move, `x` select, `1`/`2` use left/right, `d` keep different,
-  `i` ignore, `/` filter. `#item=KEY` deep-links to an item.
+```sh
+uv run pytest
+```
 
-## How machines drifted: the last agreed state
+The core is standard-library Python. That's what lets Sameish run on the other machine
+without installing anything there.
 
-Every `compare` (and the UI) remembers, per pair of machines, what is the same on
-both: each identical setting's fingerprint, packages chosen on both, services enabled
-on both, and Stow packages linked on both. It's stored with the decisions and dated
-from when it first agreed.
+## License
 
-The next time they differ, each difference is explained against that record:
-
-- **changed on X**: the other machine still has the agreed version;
-- **removed on X**;
-- **changed on both machines**: a conflict, look closer.
-
-Items with no record stay neutral, because direction is unknown on first contact.
-For one-sided changes, the UI suggests carrying the change over: the suggested button
-is marked, there's a "Follow suggestions" bulk action, and `s` on the keyboard follows
-it. Drifted items come first, under "Drifted since last sync". Removals are only ever
-suggested, and still need `--allow-removals` at apply time.
-
-## Plan and apply
-
-`plan` turns "use" decisions (and key-level choices from the UI) into operations
-on a specific machine, and checks each one against that machine with read-only
-probes. It asks:
-
-- which package provides this in its repositories (`pacman -Si`/`-F`; `dnf -C
-  repoquery`, or with `--refresh-metadata`, a dnf metadata download);
-- whether the unit exists;
-- whether `stow --no` reports a conflict.
-
-Each operation is ready, blocked (with the reason), needs review, or not possible.
-
-`apply` shows the same preview and asks you to type `yes`. Then, one machine at a
-time:
-
-- **Packages:** installs are batched into one native command (`pacman -S --needed`
-  / `dnf install`), run interactively so the package manager's own confirmation and
-  sudo prompt appear. Remote commands run over `ssh -t`.
-- **Files:** each file is re-checked right before writing. If either side changed
-  since the plan, it stops. The old file is backed up under
-  `$XDG_STATE_HOME/sameish/backups/<time>/`, and the new one is written atomically
-  with the source's mode. Symlinks and symlinked parents (Stow) are never written
-  through. Excluded paths (secrets, state) are refused on both machines.
-- **Key-level edits:** only the chosen keys change in INI/key=value files; everything
-  else is left as it is. A key whose values changed since you decided, or that holds
-  a secret, is refused.
-- **Services:** units that affect network or remote access (sshd, NetworkManager,
-  firewalls, VPNs…) are never changed automatically.
-- **Removals:** removing packages, files, services or Stow links happens only with
-  `--allow-removals`.
-- **Failures:** it stops at the first failure and reports what was done.
-
-## Known limitations
-
-- Arch and conventional Fedora only. Other distributions (and rpm-ostree systems) get
-  home discovery only.
-- Runs unprivileged: root-only files are reported as unknown.
-- Owned `/etc` files outside package backup lists are not checked (`pacman -Qkk` is not run).
-- Provenance needs an intact `/var/log/pacman.log` that begins with the installation;
-  a custom `LogFile` in pacman.conf is not followed yet.
-- File provenance uses modification times: an edit made while pacman was running, or a
-  daemon rewriting its own state, can be misattributed.
-- Original package file contents are not recovered (Phase 1).
-- Home: no per-app baselines yet (Phase 1), so most `~/.config` content is
-  unclassified. `~/.local`, Flatpak data and GSettings/dconf values are not inspected.
-- Not yet inspected: systemd runtime state/presets/masks, hardware/environment facts,
-  software installed outside pacman (`~/.local/bin`, cargo, npm, uv tool, mise).
-- Account and group changes (`/etc/passwd`, `/etc/group`) are hidden as machine-specific
-  until there is a proper model for them.
+[MIT](LICENSE)

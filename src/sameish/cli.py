@@ -15,7 +15,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Discover what makes a Linux machine yours, and keep machines same-ish.",
     )
     parser.add_argument("--version", action="version", version=f"sameish {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     p_inspect = sub.add_parser("inspect", help="show what makes this machine distinctive (read-only)")
     p_inspect.add_argument("--json", action="store_true", help="emit versioned JSON inventory")

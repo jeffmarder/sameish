@@ -1,0 +1,250 @@
+# How Sameish works
+
+Reference details behind the [README](../README.md): what each command looks at, how
+differences are classified, and what apply does.
+
+## Usage
+
+```sh
+uv run sameish inspect          # human summary; hides machine-specific, generated, sensitive items
+uv run sameish inspect --all    # include hidden categories
+uv run sameish inspect --json   # versioned inventory (schema sameish.inventory/0)
+uv run sameish inspect --no-home  # skip home directory discovery
+uv run sameish ui HOST          # review in your browser (local web UI, like fish_config)
+uv run sameish compare HOST     # this machine vs an SSH host (nothing installed there)
+uv run sameish compare A.json B.json   # two saved inventories; 'local' means this machine
+uv run sameish decide use HOST ITEM...  # plan: make ITEM the same, HOST has the wanted version
+uv run sameish decide different ITEM... # intentional difference (resurfaces if either side changes)
+uv run sameish decide ignore ITEM...    # never show again;  `decide clear ITEM...` undoes
+uv run sameish decisions                # decisions for the machines in the last comparison
+uv run sameish plan HOST                # preview what your decisions would change (read-only)
+uv run sameish apply HOST               # carry them out (asks first; --allow-removals for removals)
+uv run pytest                   # fixture tests (no live system access)
+```
+
+## What `compare` does today
+
+Compares two inventories (this machine, a saved `inspect --json`, or an SSH host).
+For an SSH host, the stdlib-only package is zipped in memory, streamed over `ssh`
+stdin into a temp directory, run with the remote `python3` (>= 3.12), and deleted.
+Your normal OpenSSH config applies; agent forwarding is off.
+
+- **Home settings**: compared by content fingerprint per file. Matching settings
+  are counted, not listed; app defaults cancel out when both machines run the same
+  app. Settings that exist on only one machine are listed. Values are never shown.
+- **Stow packages** linked on one machine only, and **services** enabled on one only.
+- **Packages**: each package chosen on one machine is matched against *everything*
+  installed on the other (so a dependency counts as present), using the same name,
+  shared desktop app ids, shared executables and upstream URLs. There is no mapping
+  database. A match where the package's own program is missing is reported as a
+  "possible" match, not a full one. Packages that aren't installed on the other
+  machine at all are listed separately. Available-but-not-installed candidates
+  (repository search on the other machine) are not looked up yet.
+
+## What `inspect` does today
+
+On Arch it runs only `pacman -Qii`, `pacman -Qqm` and `pacman -Ql` and reads
+`/var/log/pacman.log`. On Fedora (conventional, not rpm-ostree) it runs only `rpm -qa`
+queries, `rpm -Va --configfiles` and `dnf history list/info --json`, and reads dnf5's
+`packages.toml`. All commands run with `LC_ALL=C`. It also reads `/etc` metadata. It never reads file contents, follows symlinks, crosses
+filesystem/btrfs subvolume boundaries, or enters `.snapshots`/`.git`/Timeshift
+directories.
+
+- **Packages you chose**: explicit packages you named on a pacman command line on the
+  live system, plus foreign packages (not in any sync repo; may be AUR, local builds, or
+  packages dropped from repos). Packages the installer chose are collapsed; `--all`
+  lists them grouped by installer step, so archinstall "additional packages" stay
+  visible as their own group.
+- **Fedora equivalents**: install reasons from dnf5 (`User`, `External User`); packages
+  from third-party repositories (from dnf history) play the role of foreign packages;
+  config changes from `rpm -V`, keeping content changes, permission-only changes,
+  unreadable files and truly missing files apart.
+- **Provenance from package history**: on Arch, installer runs are recognised by
+  targeting another root (`-r /mnt`). On Fedora, leading image-build or installer
+  transactions in dnf history play that role, and only install-type commands count
+  as requests (`dnf upgrade` also marks new kernels as "User"). Anaconda's log times
+  mark when installation finished. File modification times are matched to pacman command windows:
+  files last written during installation or by package hooks/scriptlets are hidden.
+- **Config changed from package defaults**: package backup files whose checksum
+  differs from the package database.
+- **Config added outside packages**: unowned files, directories (reported once
+  with a file count) and symlinks under `/etc`.
+- **Needs review**: `.pacnew`/`.pacsave` files and missing package config files.
+- **Services enabled**: unowned unit links in `/etc/systemd/{system,user}`, one per unit.
+- **Couldn't check**: unreadable without privileges. Unknown, not unmodified.
+  Summarised by package unless `--all`.
+- **Home config** (runs on any distro): top-level dotfiles and the first level of
+  `~/.config` only.
+  - Symlinks into a Stow-style folder (`~/.dotfiles/<pkg>/...`) are reported as
+    managed by you, with the packages linked and not linked on this machine.
+  - A live file that also exists in an unlinked Stow package is flagged for review
+    (identical or different).
+  - Dotfiles are compared with their `/etc/skel` originals by digest.
+  - Browser/Electron profiles, keys, credentials, history, caches and toolchains
+    are excluded without being read.
+  - Everything else is **unclassified**: present, but without a baseline to tell
+    your changes from app defaults. It is never labelled a customization.
+- **Hidden** (shown with `--all`, always in JSON): machine identity and hardware
+  layout, generated state, secrets. See `src/sameish/rules.py`.
+
+## Can a package be reconciled?
+
+For every package chosen on one machine and missing on the other, `compare` and
+the UI say which of these it is. It uses only each distribution's own metadata:
+
+- **Specific to its distribution.** It depends on the package manager (pacman/libalpm,
+  rpm/dnf), or its description names it or the distro (AUR, Pacman, RPM Fusion,
+  COPR…). Examples: paru, reflector, rpmconf, rpmfusion-*-release. A package that
+  only *ships* a pacman/dnf hook (e.g. needrestart) still counts as reconcilable if
+  the other side has it. Keeping these different is the natural choice.
+- **Installable**, or **installable under another name**: found in the other
+  machine's repositories by
+  - name;
+  - name with packaging suffixes and prefixes ignored (`-bin`, `-git`, `-devel`,
+    `python-`/`python3-`, `_` vs `-`);
+  - providing the same program (Arch: `pacman -F`);
+  - the same upstream project URL;
+  - a related name with a near-identical description (`fd` -> `fd-find`,
+    `sof-firmware` -> `alsa-sof-firmware`).
+- **Maybe available**: weaker or ambiguous evidence (e.g. several candidates).
+- **Not in the other machine's repositories**: can't be reconciled from there
+  (AUR, COPR or vendor packages, or software the other distro doesn't package).
+
+Lookups are cache-only. On Fedora they read the system's dnf cache
+(`/var/cache/libdnf5`) read-only, then the user's. `--refresh-metadata` lets dnf
+download metadata instead. The UI's "Can't reconcile" filter lists the last two
+groups, so they can be marked "keep different" in one go.
+
+### When metadata can't tell: confirm it yourself
+
+Some packages are the same software with nothing in common in their metadata
+(`vulkan-radeon` ↔ `mesa-vulkan-drivers`, `postgresql-libs` ↔ `libpq`), and some matches
+are ambiguous (`noto-fonts-cjk` → several Fedora font packages). Confirm them once:
+
+- in the UI: the package's "Counterpart on …" card. Confirm a suggestion, or search the
+  other machine's repositories and installed packages and pick one or more;
+- or on the command line: `sameish same arch:vulkan-radeon fedora:mesa-vulkan-drivers`.
+  `sameish equivalences` lists them; `--forget` removes one.
+
+Confirmations live in `$XDG_STATE_HOME/sameish/equivalences.json`, per distribution rather
+than per machine, so they apply to every Arch/Fedora pair. They override guessing in
+compare, availability, plan and apply. They're a record of your decisions; nothing is
+shipped or inferred.
+
+## Stow-managed settings
+
+A setting reached through a GNU Stow link is compared by its source's content, so it
+lines up with a plain copy on the other machine. Links are followed only when their
+target is a real path inside your home, with no further symlinks. The UI tags such
+settings ("Stow on archlinux") and names the package and source. Writes to a
+Stow-managed side go to the source file in your dotfiles repo (reviewable with
+`git diff`), never through the link. Deleting Stow-managed files is left to you.
+
+## Review sessions and decisions
+
+`compare` turns differences into **items** with stable keys (`package:fd`,
+`home:~/.config/htop`, `service:libvirtd.service`, `stow:helix`). This item model is
+what a future TUI or local web UI will work on; `compare --json` emits it.
+
+Decisions are stored per pair of machines in `$XDG_STATE_HOME/sameish` (mode 0700/0600),
+keyed by a hash of each machine's `/etc/machine-id`, so they follow the machines
+regardless of hostname or which side runs the comparison. Each decision records a
+fingerprint of both sides. When anything changes, the item comes back as
+"changed since you decided". `use` decisions are plans only: nothing applies them yet.
+
+## The review UI
+
+`sameish ui HOST` compares this machine with HOST, then serves a local page on
+127.0.0.1 (random port, random token in the URL; Host header checked; JSON-only
+POSTs) and opens your browser. Ctrl-C stops it.
+
+- Sidebar: review state (to review, changed since decided, planned, kept different,
+  ignored) and areas (packages, settings, services, Stow links).
+- List: grouped by what kind of difference it is. Use the checkboxes and the bulk bar
+  to decide many items at once.
+- Detail:
+  - Packages: both machines side by side, with the evidence for a match.
+  - Settings: fetched on demand from both machines (secrets redacted, excluded
+    paths refused, size-capped). Key/value files (KDE/INI, JSON, TOML, `key=value`)
+    are compared key by key, with likely app-state keys collapsed. Click a value to
+    choose that machine's value for that key. Other files get a side-by-side diff.
+- **Plan & apply** (header button, or `#plan`): the same plan as `sameish plan`, checked
+  against both machines, with sudo/removal badges, reasons and exact commands. "Include
+  removals" is opt-in. Apply asks for confirmation, then runs one machine at a time with
+  a live log. Package managers and sudo prompt in the terminal running `sameish ui`,
+  and the page tells you when a command is waiting there. Afterwards both machines are
+  inspected again. Changing any decision invalidates the reviewed plan.
+- Buttons say what will happen ("Install on desktop", "Remove on laptop",
+  "Use laptop's"). Decisions are plans; nothing is applied yet.
+- Keys: `j`/`k` move, `x` select, `1`/`2` use left/right, `d` keep different,
+  `i` ignore, `/` filter. `#item=KEY` deep-links to an item.
+
+## How machines drifted: the last agreed state
+
+Every `compare` (and the UI) remembers, per pair of machines, what is the same on
+both: each identical setting's fingerprint, packages chosen on both, services enabled
+on both, and Stow packages linked on both. It's stored with the decisions and dated
+from when it first agreed.
+
+The next time they differ, each difference is explained against that record:
+
+- **changed on X**: the other machine still has the agreed version;
+- **removed on X**;
+- **changed on both machines**: a conflict, look closer.
+
+Items with no record stay neutral, because direction is unknown on first contact.
+For one-sided changes, the UI suggests carrying the change over: the suggested button
+is marked, there's a "Follow suggestions" bulk action, and `s` on the keyboard follows
+it. Drifted items come first, under "Drifted since last sync". Removals are only ever
+suggested, and still need `--allow-removals` at apply time.
+
+## Plan and apply
+
+`plan` turns "use" decisions (and key-level choices from the UI) into operations
+on a specific machine, and checks each one against that machine with read-only
+probes. It asks:
+
+- which package provides this in its repositories (`pacman -Si`/`-F`; `dnf -C
+  repoquery`, or with `--refresh-metadata`, a dnf metadata download);
+- whether the unit exists;
+- whether `stow --no` reports a conflict.
+
+Each operation is ready, blocked (with the reason), needs review, or not possible.
+
+`apply` shows the same preview and asks you to type `yes`. Then, one machine at a
+time:
+
+- **Packages:** installs are batched into one native command (`pacman -S --needed`
+  / `dnf install`), run interactively so the package manager's own confirmation and
+  sudo prompt appear. Remote commands run over `ssh -t`.
+- **Files:** each file is re-checked right before writing. If either side changed
+  since the plan, it stops. The old file is backed up under
+  `$XDG_STATE_HOME/sameish/backups/<time>/`, and the new one is written atomically
+  with the source's mode. Symlinks and symlinked parents (Stow) are never written
+  through. Excluded paths (secrets, state) are refused on both machines.
+- **Key-level edits:** only the chosen keys change in INI/key=value files; everything
+  else is left as it is. A key whose values changed since you decided, or that holds
+  a secret, is refused.
+- **Services:** units that affect network or remote access (sshd, NetworkManager,
+  firewalls, VPNs…) are never changed automatically.
+- **Removals:** removing packages, files, services or Stow links happens only with
+  `--allow-removals`.
+- **Failures:** it stops at the first failure and reports what was done.
+
+## Known limitations
+
+- Arch and conventional Fedora only. Other distributions (and rpm-ostree systems) get
+  home discovery only.
+- Runs unprivileged: root-only files are reported as unknown.
+- Owned `/etc` files outside package backup lists are not checked (`pacman -Qkk` is not run).
+- Provenance needs an intact `/var/log/pacman.log` that begins with the installation;
+  a custom `LogFile` in pacman.conf is not followed yet.
+- File provenance uses modification times: an edit made while pacman was running, or a
+  daemon rewriting its own state, can be misattributed.
+- Original package file contents are not recovered (Phase 1).
+- Home: no per-app baselines yet (Phase 1), so most `~/.config` content is
+  unclassified. `~/.local`, Flatpak data and GSettings/dconf values are not inspected.
+- Not yet inspected: systemd runtime state/presets/masks, hardware/environment facts,
+  software installed outside pacman (`~/.local/bin`, cargo, npm, uv tool, mise).
+- Account and group changes (`/etc/passwd`, `/etc/group`) are hidden as machine-specific
+  until there is a proper model for them.

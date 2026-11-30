@@ -3,6 +3,8 @@ name = "sameish"
 version = "0.0.1"
 description = "Discover what makes a Linux machine yours, and keep several machines same-ish"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Jeff Marder", email = "jeffmarder@fastmail.com" }
 ]
