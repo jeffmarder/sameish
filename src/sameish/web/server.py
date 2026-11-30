@@ -97,23 +97,11 @@ class App:
     # --- drill-down -----------------------------------------------------------------
     def _content(self, side: str, ident: str) -> dict[str, Any]:
         cache_key = (side, ident)
-        if cache_key in self.content_cache:
-            return self.content_cache[cache_key]
-        spec = self.specs[0 if side == "left" else 1]
-        if spec == "local":
-            try:
-                result = read_setting(ident, Path.home())
-            except ContentError as exc:
-                result = {"id": ident, "error": str(exc)}
-        elif Path(spec).is_file():
-            result = {"id": ident, "error": "content is not available from a saved inventory"}
-        else:
-            try:
-                result = json.loads(run_remote(spec, ["content", ident], timeout=120))
-            except (TransportError, ValueError) as exc:
-                result = {"id": ident, "error": str(exc)}
-        self.content_cache[cache_key] = result
-        return result
+        if cache_key not in self.content_cache:
+            machine = self.machines.get(side)
+            self.content_cache[cache_key] = machine.read_setting(ident) if machine is not None else \
+                {"id": ident, "error": "content is not available from a saved inventory"}
+        return self.content_cache[cache_key]
 
     def detail(self, key: str) -> dict[str, Any]:
         item = self.by_key.get(key)
@@ -404,6 +392,35 @@ def make_handler(app: App, token: str, port_ref: list[int]):
     return Handler
 
 
+def _run_server(app: App, open_browser: bool, port: int, banner: str = "") -> int:
+    token = secrets.token_urlsafe(24)
+    port_ref = [0]
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app, token, port_ref))
+    port_ref[0] = httpd.server_address[1]
+    url = f"http://127.0.0.1:{port_ref[0]}/?t={token}"
+    print(f"sameish: {banner}review at {url}\n(press Ctrl-C to stop)", file=sys.stderr)
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+    return 0
+
+
+def serve_demo(open_browser: bool = True, port: int = 0) -> int:
+    import tempfile
+
+    from ..demo import setup
+
+    with tempfile.TemporaryDirectory(prefix="sameish-demo-") as tmp:
+        world = setup(Path(tmp))
+        app = App("laptop", "desktop", world.inventory, world.machines)
+        return _run_server(app, open_browser, port, banner="demo with two made-up machines — ")
+
+
 def serve(left: str, right: str | None, open_browser: bool = True, port: int = 0,
           refresh_metadata: bool = False) -> int:
     from ..cli import _load_side, _machines_or_none
@@ -416,18 +433,4 @@ def serve(left: str, right: str | None, open_browser: bool = True, port: int = 0
     except (InventoryError, TransportError, OSError, ValueError) as exc:
         print(f"sameish: {exc}", file=sys.stderr)
         return 1
-    token = secrets.token_urlsafe(24)
-    port_ref = [0]
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app, token, port_ref))
-    port_ref[0] = httpd.server_address[1]
-    url = f"http://127.0.0.1:{port_ref[0]}/?t={token}"
-    print(f"sameish: review at {url}\n(press Ctrl-C to stop)", file=sys.stderr)
-    if open_browser:
-        webbrowser.open(url)
-    try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        httpd.server_close()
-    return 0
+    return _run_server(app, open_browser, port)

@@ -50,9 +50,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("decisions", help="list decisions for the machines in the last comparison")
 
     p_ui = sub.add_parser("ui", help="review differences in your browser (local web UI)")
-    p_ui.add_argument("left", help="'local', an inventory JSON file, or an SSH host")
+    p_ui.add_argument("left", nargs="?", help="'local', an inventory JSON file, or an SSH host")
     p_ui.add_argument("right", nargs="?", help="as LEFT; with one argument, LEFT is compared to this machine")
     p_ui.add_argument("--no-browser", action="store_true", help="print the URL instead of opening a browser")
+    p_ui.add_argument("--demo", action="store_true",
+                      help="try it with two made-up machines in a temporary directory (changes nothing real)")
     p_ui.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: any free port)")
     p_ui.add_argument("--refresh-metadata", action="store_true",
                       help="let dnf download repository metadata for availability lookups (network)")
@@ -131,7 +133,12 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write("\n")
         return 0
     if args.command == "ui":
-        from .web.server import serve
+        from .web.server import serve, serve_demo
+        if args.demo:
+            return serve_demo(open_browser=not args.no_browser, port=args.port)
+        if not args.left:
+            print("sameish: ui needs a machine to compare with (or --demo)", file=sys.stderr)
+            return 2
         return serve(args.left, args.right, open_browser=not args.no_browser, port=args.port,
                      refresh_metadata=args.refresh_metadata)
     return 2

@@ -451,7 +451,7 @@ function renderDetail(item, detail) {
   else if (detail.error) parts.push(h("div", { class: "errors" }, detail.error));
   else if (item.area === "home") parts.push(...homeDetail(item, detail));
   else if (item.area === "package") parts.push(packageDetail(item, detail));
-  pane.replaceChildren(...parts);
+  pane.replaceChildren(...parts.filter(Boolean));
 }
 
 function decidedText(item) {
@@ -801,7 +801,7 @@ function renderPlan() {
     }
     if (p.notes.length) parts.push(h("ul", { class: "evidence" }, p.notes.map((n) => h("li", {}, n))));
   }
-  pane.replaceChildren(...parts);
+  pane.replaceChildren(...parts.filter(Boolean));
 }
 
 function opRow(o) {
@@ -814,7 +814,10 @@ function opRow(o) {
     h("span", { class: "what" }, label, o.privileged ? h("span", { class: "badge sudo" }, "sudo") : null,
       o.destructive ? h("span", { class: "badge removal" }, "removal") : null),
     removal ? h("span", { class: "why" }, "A removal: turn on “Include removals” to apply it.") :
-      o.reason ? h("span", { class: "why" }, o.reason) : null,
+      o.reason ? h("span", { class: "why" }, o.reason) :
+      ["file-write", "keys-patch"].includes(o.kind) && o.params.source ?
+        h("span", { class: "why" }, `from ${sideName(o.params.source)} · the current version is backed up first`) :
+      o.kind === "file-delete" ? h("span", { class: "why" }, "the current version is backed up first") : null,
     o.command && o.kind !== "package-install" && o.status === "ready" ? h("span", { class: "cmd" }, `$ ${o.command}`) : null);
 }
 

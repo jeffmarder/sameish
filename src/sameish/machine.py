@@ -283,6 +283,10 @@ class Machine:
         """How to name a path under this machine's home in a command line."""
         raise NotImplementedError
 
+    def read_setting(self, ident: str) -> dict[str, Any]:
+        """Redacted content of a home setting, for drill-down."""
+        raise NotImplementedError
+
 
 def backup_tag() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -316,6 +320,13 @@ class LocalMachine(Machine):
 
     def home_path(self, rel):
         return str(self.home / rel) if rel else str(self.home)
+
+    def read_setting(self, ident):
+        from .content import read_setting
+        try:
+            return read_setting(ident, self.home)
+        except ContentError as exc:
+            return {"id": ident, "error": str(exc)}
 
 
 class RemoteMachine(Machine):
@@ -354,6 +365,13 @@ class RemoteMachine(Machine):
     def home_path(self, rel):
         # ssh starts commands in the remote home directory.
         return rel or "."
+
+    def read_setting(self, ident):
+        from .transport import TransportError, run_remote
+        try:
+            return json.loads(run_remote(self.host, ["content", ident], timeout=120))
+        except (TransportError, ValueError) as exc:
+            return {"id": ident, "error": str(exc)}
 
 
 def serve_helper_request(payload: bytes) -> dict[str, Any]:
