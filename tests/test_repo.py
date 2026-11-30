@@ -64,6 +64,9 @@ def test_distro_signals():
     assert not distro_signals("arch", "fzf", "Command-line fuzzy finder", ["glibc"], [])
     assert not distro_signals("fedora", "htop", "Interactive process viewer", ["ncurses-libs"], [])
     assert not distro_signals("arch", "pacman", "A library-based package manager", ["pacman"], [])  # not itself
+    assert distro_signals("arch", "paru-debug", "Detached debugging symbols for paru", [], [])
+    assert distro_signals("fedora", "kitty-debuginfo", "Debug information for package kitty", [], [])
+    assert not distro_signals("arch", "debugedit", "Tool to mangle source locations", [], [])
 
 
 def test_arch_index_and_search():

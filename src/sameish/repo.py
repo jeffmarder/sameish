@@ -33,6 +33,8 @@ def distro_signals(family: str, name: str, description: str, depends: list[str],
     if family not in PM_DEPENDS:
         return []
     out = []
+    if _NOT_CANDIDATES.search(name):
+        out.append("debug symbols from this distribution's package build; never has a counterpart")
     pm = sorted({d.split("(")[0] for d in depends} & PM_DEPENDS[family] - {name})
     if pm:
         out.append("depends on the package manager (" + ", ".join(pm[:3]) + ")")
