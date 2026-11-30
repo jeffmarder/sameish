@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 .pytest_cache/
 dist/
+
+# Maintainer's private sprint notes and handoff (not published)
+docs/sprints/
