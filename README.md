@@ -7,7 +7,7 @@ You've installed packages, tweaked application settings, edited files in `/etc`,
 Sameish does the remembering for you.
 
 ```bash
-sameish ui
+sameish ui my-desktop
 ```
 
 Compare your Linux machines over SSH, even if they're running different distributions.
@@ -35,34 +35,16 @@ takes the opposite approach: **retrospective configuration management**.
 - **Traditional:** Declare → Apply → Use → Maintain
 - **Retrospective:** Use → Discover → Review → Reconcile
 
-You don't have to commit every change to a dotfiles repo, run everything through
-`chezmoi`, or rebuild from a Nix flake. Install software, tweak preferences,
-experiment, and forget what you changed. When the drift starts to bug you,
-Sameish discovers the differences and lets you get them back under control
-in one sitting.
-
-Drift isn't necessarily a mistake. It might be an improvement you haven't
-propagated yet, or a difference you actually want to preserve. Rather than
-enforcing a predetermined state, Sameish lets you discover and reconcile your
-preferences retrospectively.
-
-Dotfile managers also stop at dotfiles. Sameish looks at what you actually
-installed and enabled too. It works **across distributions**, so an Arch laptop
-and a Fedora desktop can be reconciled, and it knows that `fd` on one is
-`fd-find` on the other.
+Install software, tweak preferences, experiment, and forget what you changed.
+When the drift starts to bug you, Sameish discovers the differences and lets you
+get them back under control in one sitting. Drift isn't necessarily a mistake.
+It might be an improvement you haven't propagated yet, or a difference you
+actually want to preserve.
 
 **It isn't for everyone.** If you want exact, reproducible, declared state on
 every machine, you'll be happier with tools built for that discipline: a Git
 repo with GNU Stow, [chezmoi](https://www.chezmoi.io/), Ansible, or
 [Nix](https://nixos.org/)/Home Manager.
-
-Sameish is deliberately *same-ish*. It doesn't promise identical machines,
-and it never treats either machine as the authority. It remembers your
-decisions, respects intentional differences, and doesn't ask you to change
-the way you use Linux.
-
-Configuration management should be something you do when you need it,
-not something you have to think about every time you change a setting.
 
 Keep your machines same-ish.
 
@@ -125,8 +107,7 @@ sameish ui my-desktop             # review this machine vs another, in your brow
 `user@host`. **Nothing needs to be installed on the other machine** except `python3`
 (3.12+). Sameish streams itself over SSH for each run and leaves nothing behind.
 
-The UI opens in your browser, served only to your own machine, in the spirit of
-`fish_config`. Decide item by item (keyboard: `j`/`k`, `1`/`2`, `d`, `i`, `s`), or in bulk.
+The UI opens in your browser, in the spirit of `fish_config`. Decide item by item (keyboard: `j`/`k`, `1`/`2`, `d`, `i`, `s`), or in bulk.
 When you're ready, **Plan & apply**. Prompts from `sudo` and the package managers appear
 in the terminal running `sameish ui`.
 
@@ -153,8 +134,7 @@ sameish same arch:vulkan-radeon fedora:mesa-vulkan-drivers   # confirm a counter
 
 What makes this machine *yours* is told apart from what came with it, using each
 distribution's own metadata. Installer choices (archinstall, Anaconda, image builds) and
-files written by package hooks are recognised and set aside. There's no mapping database
-between distributions; matching uses each side's metadata. A small set of built-in rules
+files written by package hooks are recognised and set aside. A small set of built-in rules
 covers the rest: package-manager tooling, generated files, and where secrets live.
 
 ## Safety
@@ -171,7 +151,7 @@ covers the rest: package-manager tooling, generated files, and where secrets liv
 - **Connectivity is protected.** Units that could cut you off (sshd, NetworkManager,
   firewalls, VPNs) are never changed automatically.
 - **Plain SSH.** Your normal OpenSSH config, keys and host verification. No agent, X11
-  or port forwarding, no daemon, no server, no account, no telemetry. Everything a peer
+  or port forwarding, no account, no telemetry. Everything a peer
   sends back is treated as untrusted and validated.
 - **A private UI.** The browser page is served to your machine only. It's opened with a
   one-time code that's never put in a URL or a process argument, and runs on an
