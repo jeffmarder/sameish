@@ -14,6 +14,10 @@ uv run sameish inspect --json   # versioned inventory (schema sameish.inventory/
 uv run sameish inspect --no-home  # skip home directory discovery
 uv run sameish compare HOST     # this machine vs an SSH host (nothing installed there)
 uv run sameish compare A.json B.json   # two saved inventories; 'local' means this machine
+uv run sameish decide use HOST ITEM...  # plan: make ITEM the same, HOST has the wanted version
+uv run sameish decide different ITEM... # intentional difference (resurfaces if either side changes)
+uv run sameish decide ignore ITEM...    # never show again;  `decide clear ITEM...` undoes
+uv run sameish decisions                # decisions for the machines in the last comparison
 uv run pytest                   # fixture tests (no live system access)
 ```
 
@@ -81,6 +85,18 @@ directories.
     your changes from app defaults. It is never labelled a customization.
 - **Hidden** (shown with `--all`, always in JSON): machine identity and hardware
   layout, generated state, secrets. See `src/sameish/rules.py`.
+
+## Review sessions and decisions
+
+`compare` turns differences into **items** with stable keys (`package:fd`,
+`home:~/.config/htop`, `service:libvirtd.service`, `stow:helix`). This item model is
+what a future TUI or local web UI will work on; `compare --json` emits it.
+
+Decisions are stored per pair of machines in `$XDG_STATE_HOME/sameish` (mode 0700/0600),
+keyed by a hash of each machine's `/etc/machine-id`, so they follow the machines
+regardless of hostname or which side runs the comparison. Each decision records a
+fingerprint of both sides. When anything changes, the item comes back as
+"changed since you decided". `use` decisions are plans only: nothing applies them yet.
 
 ## Known limitations
 

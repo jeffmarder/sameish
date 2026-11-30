@@ -8,6 +8,8 @@ another machine and are treated as untrusted data.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -124,6 +126,7 @@ class Comparison:
     home_only_right: list[str] = field(default_factory=list)
     home_same: int = 0
     home_same_partial: int = 0  # no differences in the part that could be compared
+    home_fps: dict[str, tuple[str | None, str | None]] = field(default_factory=dict)  # id -> (left, right)
     stow_only_left: list[str] = field(default_factory=list)
     stow_only_right: list[str] = field(default_factory=list)
     services_only_left: list[str] = field(default_factory=list)
@@ -161,7 +164,9 @@ class Comparison:
 def _host_label(inv: dict[str, Any]) -> dict[str, Any]:
     host = inv.get("host", {})
     os_info = host.get("os") or {}
+    key = host.get("machine_key")
     return {
+        "machine_key": key if isinstance(key, str) and key else f"host:{host.get('hostname') or '?'}",
         "hostname": host.get("hostname") or "?",
         "os_id": os_info.get("ID") or "?",
         "os_name": os_info.get("NAME") or "unknown OS",
@@ -267,9 +272,18 @@ def compare(left: dict[str, Any], right: dict[str, Any]) -> Comparison:
     return cmp
 
 
+def content_fp(r: dict[str, Any] | None) -> str | None:
+    """Stable fingerprint of one side's content for a home setting."""
+    if r is None:
+        return None
+    c = _contents(r)
+    return hashlib.sha256(json.dumps(c, sort_keys=True).encode()).hexdigest()[:16] if c is not None else "unknown"
+
+
 def _compare_home(cmp: Comparison, left: dict[str, Any], right: dict[str, Any]) -> None:
     hl, hr = _home(left), _home(right)
     for ident in sorted(set(hl) | set(hr)):
+        cmp.home_fps[ident] = (content_fp(hl.get(ident)), content_fp(hr.get(ident)))
         if ident not in hr:
             cmp.home_only_left.append(ident)
         elif ident not in hl:

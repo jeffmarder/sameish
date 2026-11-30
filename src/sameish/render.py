@@ -232,10 +232,25 @@ def render(inv: Inventory, show_all: bool = False, width: int | None = None) -> 
     return "\n".join(out) + "\n"
 
 
-def render_comparison(cmp, width: int | None = None) -> str:
+def render_session(cmp, items, show_all: bool = False, width: int | None = None) -> str:
+    """CLI view of a review session. A TUI or web UI renders the same items."""
     width = width or min(shutil.get_terminal_size((100, 24)).columns, 120)
     L, R = cmp.left["hostname"], cmp.right["hostname"]
+    side_name = {"left": L, "right": R}
     out = [f"Sameish compare: {L} ({cmp.left['os_name']}) <-> {R} ({cmp.right['os_name']})"]
+
+    views: dict[str, list] = {}
+    for i in items:
+        views.setdefault(i.view, []).append(i)
+    summary = [f"{len(views.get('open', []))} to review"]
+    for view, label in (("changed", "changed since decided"), ("planned", "planned"),
+                        ("accepted", "accepted differences"), ("ignored", "ignored")):
+        if views.get(view):
+            hidden = "" if show_all or view in ("changed", "planned") else " (hidden)"
+            summary.append(f"{len(views[view])} {label}{hidden}")
+    out.append(" · ".join(summary))
+
+    visible = [i for i in items if i.view in ("open", "changed") or show_all]
 
     def section(title: str, body: list[str]) -> None:
         if body:
@@ -243,85 +258,116 @@ def render_comparison(cmp, width: int | None = None) -> str:
             out.append(title)
             out.extend(body)
 
-    def short(ident: str) -> str:
-        return ident.removeprefix("~/.config/")
+    def short(t: str) -> str:
+        return t.removeprefix("~/.config/")
 
+    def mark(i) -> str:
+        if i.view == "changed":
+            return " [changed since you decided]"
+        if i.view == "planned":
+            return f" [planned: use {_source_name(cmp, i.decision)}]"
+        if i.view == "accepted":
+            return " [accepted difference]"
+        if i.view == "ignored":
+            return " [ignored]"
+        return ""
+
+    def names(group: list) -> list[str]:
+        plain = [i for i in group if not mark(i)]
+        lines = _wrapped([short(i.title) for i in plain], width, "    ")
+        lines += [f"    {short(i.title)}{mark(i)}" for i in group if mark(i)]
+        return lines
+
+    # Packages
+    pk = [i for i in visible if i.area == "package"]
     body = []
-    labels = [short(d.id) for d in cmp.differing]
-    w = min(max((len(x) for x in labels), default=0), 40)
-    for d, label in zip(cmp.differing, labels):
-        parts = []
-        if d.changed:
-            parts.append("differs" if d.changed == [""] else
-                         f"{len(d.changed)} file{'s' if len(d.changed) != 1 else ''} differ: "
-                         + textwrap.shorten(", ".join(d.changed), 60, placeholder=" …"))
-        if d.only_left:
-            parts.append(f"{len(d.only_left)} only on {L}")
-        if d.only_right:
-            parts.append(f"{len(d.only_right)} only on {R}")
-        if d.partial:
-            parts.append("partly compared")
-        body.append(f"  {label:<{w}}  {'; '.join(parts)}")
-    section(f"Settings on both machines that differ ({len(cmp.differing)})", body)
+    for side in ("left", "right"):
+        g = [i for i in pk if i.state == f"only-{side}"]
+        if g:
+            body.append(f"  Only on {side_name[side]} ({len(g)}):")
+            body.extend(names(g))
+    renamed = [i for i in pk if i.state.startswith(("renamed-on-", "chosen-both-renamed"))]
+    if renamed:
+        body.append(f"  Same software, different package names ({len(renamed)}):")
+        for i in renamed:
+            if i.state == "chosen-both-renamed":
+                body.append(f"    {i.title}  (chosen on both){mark(i)}")
+            else:
+                why = textwrap.shorten("; ".join(i.detail.get("evidence", [])), 60, placeholder=" …")
+                body.append(f"    {i.title} -> {' / '.join(i.detail['candidates'][:3])}  ({why}){mark(i)}")
+    possible = [i for i in pk if i.state.startswith("possible-on-")]
+    if possible:
+        body.append(f"  Possibly the same software, weak evidence ({len(possible)}):")
+        for i in possible:
+            why = textwrap.shorten("; ".join(i.detail.get("evidence", [])), 60, placeholder=" …")
+            body.append(f"    {i.title} ~ {' / '.join(i.detail['candidates'][:3])}  ({why}){mark(i)}")
+    dep = [i for i in pk if i.state.startswith("dependency-on-")]
+    if dep:
+        body.append(f"  Installed on both, but chosen on one only ({len(dep)}):")
+        body.extend(names(dep))
+    section("Packages", body)
 
-    section(f"Settings only on {L} ({len(cmp.home_only_left)})",
-            _wrapped([short(i) for i in cmp.home_only_left], width, "  "))
-    section(f"Settings only on {R} ({len(cmp.home_only_right)})",
-            _wrapped([short(i) for i in cmp.home_only_right], width, "  "))
+    # Home settings
+    hm = [i for i in visible if i.area == "home"]
+    body = []
+    diff = [i for i in hm if i.state == "differs"]
+    if diff:
+        body.append(f"  Differ ({len(diff)}):")
+        w = min(max(len(short(i.title)) for i in diff), 40)
+        for i in diff:
+            d = i.detail
+            parts = []
+            if d["changed"]:
+                parts.append("content differs" if d["changed"] == [""] else
+                             f"{len(d['changed'])} file{'s' if len(d['changed']) != 1 else ''} differ")
+            if d["only_left"]:
+                parts.append(f"{len(d['only_left'])} only on {L}")
+            if d["only_right"]:
+                parts.append(f"{len(d['only_right'])} only on {R}")
+            if d["partial"]:
+                parts.append("partly compared")
+            body.append(f"    {short(i.title):<{w}}  {'; '.join(parts)}{mark(i)}")
+    for side in ("left", "right"):
+        g = [i for i in hm if i.state == f"only-{side}"]
+        if g:
+            body.append(f"  Only on {side_name[side]} ({len(g)}):")
+            body.extend(names(g))
+    section("Home settings", body)
     if cmp.home_same:
-        out.append("")
-        extra = f"; {cmp.home_same_partial} only partly compared" if cmp.home_same_partial else ""
-        out.append(f"Same on both: {cmp.home_same} settings (not listed{extra})")
+        out.append(f"  Same on both: {cmp.home_same}")
 
-    body = []
-    if cmp.stow_only_left:
-        body.append(f"  linked only on {L}: {', '.join(cmp.stow_only_left)}")
-    if cmp.stow_only_right:
-        body.append(f"  linked only on {R}: {', '.join(cmp.stow_only_right)}")
-    section("Stow packages", body)
-
-    body = []
-    if cmp.services_only_left:
-        body.append(f"  only on {L}:")
-        body.extend(_wrapped(cmp.services_only_left, width, "    "))
-    if cmp.services_only_right:
-        body.append(f"  only on {R}:")
-        body.extend(_wrapped(cmp.services_only_right, width, "    "))
-    section("Services enabled", body)
-
-    for src, dst, matches in ((L, R, cmp.package_matches_left), (R, L, cmp.package_matches_right)):
-        if not matches:
-            continue
+    for area, title, prefix in (("service", "Services enabled", "only-"), ("stow", "Stow packages linked", "linked-only-")):
+        g = [i for i in visible if i.area == area]
         body = []
-        missing = [m.name for m in matches if m.status == "missing"]
-        same = [m.name for m in matches if m.status == "same-name"]
-        other = [m for m in matches if m.status == "other-name"]
-        possible = [m for m in matches if m.status == "possible"]
-        if missing:
-            body.append(f"  Not installed on {dst} ({len(missing)}):")
-            body.extend(_wrapped(missing, width, "    "))
-        if other:
-            body.append(f"  Installed on {dst} under another name ({len(other)}):")
-            for m in other:
-                more = f" +{len(m.candidates) - 3}" if len(m.candidates) > 3 else ""
-                why = textwrap.shorten("; ".join(m.evidence), 70, placeholder=" …")
-                body.append(f"    {m.name} -> {' / '.join(m.candidates[:3])}{more}  ({why})")
-        if possible:
-            body.append(f"  Possible matches on {dst}, weak evidence ({len(possible)}):")
-            for m in possible:
-                why = textwrap.shorten("; ".join(m.evidence), 70, placeholder=" …")
-                body.append(f"    {m.name} ~ {' / '.join(m.candidates[:3])}  ({why})")
-        if same:
-            body.append(f"  Installed on {dst} too, but not chosen there (pulled in as a dependency) ({len(same)}):")
-            body.extend(_wrapped(same, width, "    "))
-        section(f"Packages chosen on {src} ({len(matches)} not chosen on {dst})", body)
+        for side in ("left", "right"):
+            gs = [i for i in g if i.state == f"{prefix}{side}"]
+            if gs:
+                body.append(f"  Only on {side_name[side]} ({len(gs)}):")
+                body.extend(names(gs))
+        section(title, body)
+
     if cmp.packages_both:
         out.append("")
-        out.append(f"Packages chosen on both: {cmp.packages_both} (not listed)")
+        out.append(f"Packages chosen on both: {cmp.packages_both}")
 
+    planned = [i for i in items if i.view == "planned"]
+    if planned and not show_all:
+        section(f"Planned ({len(planned)})", [f"  {short(i.title)}: use {_source_name(cmp, i.decision)}'s version"
+                                              for i in planned])
+
+    out.append("")
+    out.append("Decide with: sameish decide use HOST ITEM... | different ITEM... | ignore ITEM... | clear ITEM...")
     if cmp.notes:
         out.append("")
         out.append("Notes")
         for n in cmp.notes:
             out.extend(textwrap.wrap(n, width=width, initial_indent="  - ", subsequent_indent="    "))
     return "\n".join(out) + "\n"
+
+
+def _source_name(cmp, decision) -> str:
+    key = (decision or {}).get("source")
+    for side in (cmp.left, cmp.right):
+        if side.get("machine_key") == key:
+            return side["hostname"]
+    return "?"

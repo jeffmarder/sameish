@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import platform
 from pathlib import Path
@@ -26,6 +27,17 @@ NOT_YET = [
 ]
 
 
+def machine_key(root: Path) -> str | None:
+    """Stable, app-specific peer identity derived from /etc/machine-id (the raw id is not exposed)."""
+    try:
+        mid = (root / "etc/machine-id").read_text().strip()
+    except OSError:
+        return None
+    if not mid:
+        return None
+    return hashlib.sha256(f"sameish-peer:{mid}".encode()).hexdigest()[:24]
+
+
 def inspect(
     runner: Runner, root: Path = Path("/"), machine: str | None = None, home: Path | None = None
 ) -> Inventory:
@@ -36,6 +48,7 @@ def inspect(
         else None,
         "architecture": machine or platform.machine(),
         "hostname": platform.node() if machine is None else "fixture",
+        "machine_key": machine_key(root),
     }
     inv = Inventory(host=host, generator=f"sameish {__version__}")
 
