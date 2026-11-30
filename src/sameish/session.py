@@ -235,3 +235,55 @@ def resolve(items: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
         if found:
             return found
     return []
+
+
+# --- last agreed state --------------------------------------------------------------------
+
+
+def _side_value(item: Item, side: str) -> str | None:
+    """The value an item has on one side, in the same terms as Comparison.same."""
+    v = item.left if side == "left" else item.right
+    if not v:
+        return None
+    if item.area == "home":
+        return v.get("fp")
+    if item.area == "package":
+        return "chosen" if "chosen" in v else None
+    if item.area == "service":
+        return "enabled"
+    if item.area == "stow":
+        return "linked"
+    return None
+
+
+def annotate_drift(items: list[Item], store: DecisionStore) -> None:
+    """Explain each difference against the last state both machines agreed on:
+    which side changed (or removed it), or both (a conflict)."""
+    agreed = store.data.get("agreed", {})
+    for item in items:
+        a = agreed.get(item.key)
+        if not a:
+            continue
+        value = a.get("value")
+        changed = [s for s in ("left", "right") if _side_value(item, s) != value]
+        if not changed:
+            continue
+        side = changed[0] if len(changed) == 1 else "both"
+        item.detail["drift"] = {
+            "changed": side,
+            "removed": side != "both" and _side_value(item, side) is None,
+            "agreed_at": a.get("at"),
+        }
+
+
+def record_agreement(cmp: Comparison, store: DecisionStore) -> int:
+    """Remember everything that is the same on both machines now. Returns how many changed."""
+    agreed = store.data.setdefault("agreed", {})
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    changed = 0
+    for key, value in cmp.same.items():
+        old = agreed.get(key)
+        if not old or old.get("value") != value:
+            agreed[key] = {"value": value, "at": now}
+            changed += 1
+    return changed

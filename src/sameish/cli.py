@@ -160,7 +160,9 @@ def _compare(args) -> int:
     from .compare import InventoryError, compare
     from .equivalence import Equivalences
     from .render import render_session
-    from .session import DecisionStore, apply_decisions, build_items, save_last_session
+    from .session import (
+        DecisionStore, annotate_drift, apply_decisions, build_items, record_agreement, save_last_session,
+    )
     from .transport import TransportError
 
     left, right = ("local", args.left) if args.right is None else (args.left, args.right)
@@ -176,6 +178,9 @@ def _compare(args) -> int:
     apply_decisions(items, store)
     result.notes.extend(enrich(items, {"left": a, "right": b}, _machines_or_none(left, right),
                                args.refresh_metadata, eqv))
+    annotate_drift(items, store)
+    record_agreement(result, store)
+    store.save()
     save_last_session(result, items)
     if args.json:
         json.dump({"schema": "sameish.session/0", "left": result.left, "right": result.right,

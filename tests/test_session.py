@@ -108,3 +108,52 @@ def test_use_requires_source():
         store.decide(items[0], "use")
     with pytest.raises(ValueError):
         store.decide(items[0], "delete-everything")
+
+
+def _session_with_drift(left, right):
+    from sameish.session import annotate_drift, record_agreement
+    cmp = compare(left, right)
+    items = build_items(cmp)
+    store = DecisionStore.for_peers(cmp.left, cmp.right)
+    apply_decisions(items, store)
+    annotate_drift(items, store)
+    record_agreement(cmp, store)
+    store.save()
+    return {i.key: i for i in items}
+
+
+def test_drift_against_last_agreement():
+    left, right = pair()
+    left["resources"].append(res("package", "zsh", "selected", scope="system", status="explicit"))
+    right["resources"].append(res("package", "zsh", "selected", scope="system", status="explicit"))
+    first = _session_with_drift(left, right)
+    assert all("drift" not in i.detail for i in first.values())  # first contact: no history
+
+    # kdeglobals and .gitconfig were the same; now each changes on one machine.
+    def set_fp(inv, ident, fp):
+        next(r for r in inv["resources"] if r["id"] == ident)["attrs"]["fingerprint"] = fp
+    set_fp(right, "~/.config/kdeglobals", "sha256:new")
+    set_fp(left, "~/.gitconfig", "sha256:mine")
+    set_fp(right, "~/.gitconfig", "sha256:theirs")
+    right["resources"] = [r for r in right["resources"] if r["id"] != "zsh"]  # dropped on the desktop
+    items = _session_with_drift(left, right)
+    assert items["home:~/.config/kdeglobals"].detail["drift"]["changed"] == "right"
+    assert items["home:~/.gitconfig"].detail["drift"]["changed"] == "both"
+    zsh = items["package:zsh"].detail["drift"]
+    assert zsh["changed"] == "right" and zsh["removed"]
+    assert "drift" not in items["home:~/.config/htop"].detail  # never agreed: direction unknown
+
+    # Same result when the comparison runs from the other machine.
+    flipped = _session_with_drift(right, left)
+    assert flipped["home:~/.config/kdeglobals"].detail["drift"]["changed"] == "left"
+
+
+def test_agreement_keeps_first_date_until_value_changes():
+    from sameish.session import record_agreement
+    left, right = pair()
+    cmp = compare(left, right)
+    store = DecisionStore.for_peers(cmp.left, cmp.right)
+    assert record_agreement(cmp, store) > 0
+    at = store.data["agreed"]["home:~/.config/kdeglobals"]["at"]
+    assert record_agreement(cmp, store) == 0
+    assert store.data["agreed"]["home:~/.config/kdeglobals"]["at"] == at

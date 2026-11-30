@@ -262,6 +262,18 @@ def render_session(cmp, items, show_all: bool = False, width: int | None = None)
     def short(t: str) -> str:
         return t.removeprefix("~/.config/")
 
+    drifted = [i for i in visible if i.detail.get("drift")]
+    if drifted:
+        body = []
+        for i in drifted:
+            d = i.detail["drift"]
+            if d["changed"] == "both":
+                what = "changed on both machines (conflict)"
+            else:
+                what = f"{'removed' if d['removed'] else 'changed'} on {side_name[d['changed']]}"
+            body.append(f"  {short(i.title)}  — {what} (agreed {str(d.get('agreed_at') or '?')[:10]})")
+        section(f"Drifted since you last agreed ({len(drifted)})", body)
+
     def mark(i) -> str:
         if i.view == "changed":
             return " [changed since you decided]"

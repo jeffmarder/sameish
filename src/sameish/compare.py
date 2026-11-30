@@ -140,6 +140,9 @@ class Comparison:
     packages_only_left: list[str] | None = None
     packages_only_right: list[str] | None = None
     packages_both: int = 0
+    # What is the same on both machines right now, by item key -> agreed value. This is what
+    # gets remembered as the last agreed state.
+    same: dict[str, str] = field(default_factory=dict)
     package_matches_left: list[PackageMatch] = field(default_factory=list)  # chosen on left, not on right
     package_matches_right: list[PackageMatch] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -268,6 +271,7 @@ def compare(left: dict[str, Any], right: dict[str, Any], equivalences=None) -> C
     if "etc-scan" in both:
         ul, ur = _enabled_units(left), _enabled_units(right)
         cmp.services_only_left, cmp.services_only_right = sorted(ul - ur), sorted(ur - ul)
+        cmp.same.update({f"service:{u}": "enabled" for u in ul & ur})
     else:
         cmp.notes.append("services not compared: /etc not inspected on both machines")
     if "packages" not in both:
@@ -313,6 +317,7 @@ def _compare_home(cmp: Comparison, left: dict[str, Any], right: dict[str, Any]) 
             d = _diff_setting(ident, hl[ident], hr[ident])
             if d is None:
                 cmp.home_same += 1
+                cmp.same[f"home:{ident}"] = cmp.home_fps[ident][0] or "?"
             elif d == "partial":
                 cmp.home_same += 1
                 cmp.home_same_partial += 1
@@ -321,6 +326,7 @@ def _compare_home(cmp: Comparison, left: dict[str, Any], right: dict[str, Any]) 
 
     sl, sr = _linked_stow_packages(left), _linked_stow_packages(right)
     cmp.stow_only_left, cmp.stow_only_right = sorted(sl - sr), sorted(sr - sl)
+    cmp.same.update({f"stow:{p}": "linked" for p in sl & sr})
 
 
 def _index(inv: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -337,6 +343,7 @@ def _compare_packages(cmp: Comparison, left: dict[str, Any], right: dict[str, An
     il, ir = _index(left), _index(right)
     fl, fr = family_of(left), family_of(right)
     cmp.packages_both = len(pl & pr)
+    cmp.same.update({f"package:{n}": "chosen" for n in pl & pr})
     for chosen, own, other, out, fam, ofam in ((pl - pr, il, ir, cmp.package_matches_left, fl, fr),
                                                (pr - pl, ir, il, cmp.package_matches_right, fr, fl)):
         for name in sorted(chosen):

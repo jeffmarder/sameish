@@ -24,7 +24,9 @@ from ..availability import enrich
 from ..compare import compare
 from ..equivalence import Equivalences, family_of
 from ..content import ContentError, compare_setting, read_setting
-from ..session import DecisionStore, Item, apply_decisions, build_items, save_last_session
+from ..session import (
+    DecisionStore, Item, annotate_drift, apply_decisions, build_items, record_agreement, save_last_session,
+)
 from ..transport import TransportError, run_remote
 
 ASSETS = Path(__file__).parent
@@ -63,6 +65,9 @@ class App:
         apply_decisions(items, store)
         cmp.notes.extend(enrich(items, {"left": inv_l, "right": inv_r}, self.machines, self.refresh_metadata,
                                 self.equivalences))
+        annotate_drift(items, store)
+        record_agreement(cmp, store)
+        store.save()
         save_last_session(cmp, items)
         with self.lock:
             self.inv = {"left": inv_l, "right": inv_r}

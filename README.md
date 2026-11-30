@@ -175,6 +175,25 @@ POSTs) and opens your browser. Ctrl-C stops it.
 - Keys: `j`/`k` move, `x` select, `1`/`2` use left/right, `d` keep different,
   `i` ignore, `/` filter. `#item=KEY` deep-links to an item.
 
+## How machines drifted: the last agreed state
+
+Every `compare` (and the UI) remembers, per pair of machines, what is the same on
+both: each identical setting's fingerprint, packages chosen on both, services enabled
+on both, and Stow packages linked on both. It's stored with the decisions and dated
+from when it first agreed.
+
+The next time they differ, each difference is explained against that record:
+
+- **changed on X**: the other machine still has the agreed version;
+- **removed on X**;
+- **changed on both machines**: a conflict, look closer.
+
+Items with no record stay neutral, because direction is unknown on first contact.
+For one-sided changes, the UI suggests carrying the change over: the suggested button
+is marked, there's a "Follow suggestions" bulk action, and `s` on the keyboard follows
+it. Drifted items come first, under "Drifted since last sync". Removals are only ever
+suggested, and still need `--allow-removals` at apply time.
+
 ## Plan and apply
 
 `plan` turns "use" decisions (and key-level choices from the UI) into operations

@@ -59,7 +59,7 @@ function toast(msg, error = false) {
 
 // ---------- item vocabulary ----------
 const AREAS = [
-  ["all", "Everything"], ["package", "Packages"], ["irreconcilable", "↳ Can't reconcile"], ["home", "Settings"],
+  ["all", "Everything"], ["drift", "Drifted since last sync"], ["package", "Packages"], ["irreconcilable", "↳ Can't reconcile"], ["home", "Settings"],
   ["service", "Services"], ["stow", "Stow links"],
 ];
 const VIEWS = [
@@ -98,7 +98,16 @@ function groupLabel(item) {
   return groupInfo(item)[0];
 }
 
+function driftLabel(item) {
+  const d = item.detail.drift;
+  if (!d) return null;
+  if (d.changed === "both") return "Changed on both machines since last sync";
+  return `${d.removed ? "Removed" : "Changed"} on ${sideName(d.changed)} since last sync`;
+}
+
 function groupInfo(item) {
+  const dl = driftLabel(item);
+  if (dl) return [dl, item.detail.drift.changed === "both" ? 0 : 0.5];
   const s = item.state;
   const side = sideOf(item);
   if (item.area === "package") {
@@ -186,6 +195,7 @@ function irreconcilable(i) {
 function inArea(i, area) {
   if (area === "all") return true;
   if (area === "irreconcilable") return irreconcilable(i);
+  if (area === "drift") return !!i.detail.drift;
   return i.area === area;
 }
 
@@ -245,7 +255,8 @@ function renderList() {
   for (const i of items) {
     const [label, rank] = groupInfo(i);
     const g = (S.area === "all" ? AREA_LABEL[i.area] + " — " : "") + label;
-    if (!groups.has(g)) groups.set(g, { rank: AREA_RANK[i.area] * 100 + rank, items: [] });
+    // Drift since the last sync is what a returning user wants first, whatever the area.
+    if (!groups.has(g)) groups.set(g, { rank: (i.detail.drift ? -1000 : 0) + AREA_RANK[i.area] * 100 + rank, items: [] });
     groups.get(g).items.push(i);
   }
   const out = [];
@@ -269,7 +280,7 @@ function renderList() {
       },
         h("input", { type: "checkbox", checked: S.checked.has(i.key), "aria-label": `Select ${i.title}`,
           onclick: () => { S.checked.has(i.key) ? S.checked.delete(i.key) : S.checked.add(i.key); renderBulk(); renderGroupsOnly(); } }),
-        h("div", { class: "title" + (i.area === "home" ? " mono" : "") }, shortTitle(i.title), stowTags(i),
+        h("div", { class: "title" + (i.area === "home" ? " mono" : "") }, shortTitle(i.title), driftTag(i), stowTags(i),
           meta ? h("span", { class: "meta" }, meta) : null),
         decisionPill(i)));
     }
@@ -286,8 +297,11 @@ function renderBulk() {
   bar.hidden = n === 0;
   if (!n) return;
   const keys = [...S.checked];
+  const suggestions = keys.map((k) => S.session.items.find((i) => i.key === k)).filter((i) => i && suggestedSide(i));
   bar.replaceChildren(
     h("span", { class: "n" }, `${n} selected`),
+    suggestions.length ? h("button", { class: "suggested", title: "Carry each one-sided change over to the other machine",
+      onclick: () => followSuggestions(suggestions) }, `Follow suggestions (${suggestions.length})`) : null,
     h("button", { class: "use-left", onclick: () => decide(keys, "use", "left") }, `Use ${L()}'s`),
     h("button", { class: "use-right", onclick: () => decide(keys, "use", "right") }, `Use ${R()}'s`),
     h("button", { onclick: () => decide(keys, "different") }, "Keep different"),
@@ -297,9 +311,36 @@ function renderBulk() {
   );
 }
 
+function suggestedSide(item) {
+  const d = item.detail.drift;
+  return d && d.changed !== "both" ? d.changed : null;
+}
+
+function driftBanner(item) {
+  const d = item.detail.drift;
+  if (!d) return null;
+  const since = String(d.agreed_at || "").slice(0, 10);
+  if (d.changed === "both")
+    return h("div", { class: "banner warn" }, h("div", {}, h("b", {}, "Changed on both machines"),
+      ` since you last agreed on ${since}. Look closer and pick the version you want.`));
+  const who = sideName(d.changed), labels = useLabels(item);
+  return h("div", { class: `banner ${d.changed}` }, h("span", { class: `dot ${d.changed}`, style: "margin-top:5px" }),
+    h("div", {}, h("b", {}, `${d.removed ? "Removed" : "Changed"} on ${who}`),
+      ` since you last agreed on ${since}; the other machine still has the agreed version. `,
+      `Suggested: `, h("b", {}, labels[d.changed]), d.removed ? " (a removal — it only happens with --allow-removals)." : "."));
+}
+
 function stowOf(item, side) {
   const v = item[side];
   return v && v.stow ? v.stow : null;
+}
+
+function driftTag(item) {
+  const d = item.detail.drift;
+  if (!d) return null;
+  if (d.changed === "both") return h("span", { class: "tag warn", title: "Both machines changed it since you last agreed" }, "conflict");
+  return h("span", { class: `tag ${d.changed}`, title: `Since ${String(d.agreed_at || "").slice(0, 10)}` },
+    `${d.removed ? "removed" : "changed"} on ${sideName(d.changed)}`);
 }
 
 function stowTags(item) {
@@ -378,6 +419,7 @@ function renderDetail(item, detail) {
         h("span", {}, h("kbd", {}, "1"), " ", h("kbd", {}, "2"), " use machine"),
         h("span", {}, h("kbd", {}, "d"), " keep different"),
         h("span", {}, h("kbd", {}, "i"), " ignore"),
+        h("span", {}, h("kbd", {}, "s"), " follow suggestion"),
         h("span", {}, h("kbd", {}, "/"), " filter"))));
     return;
   }
@@ -389,11 +431,14 @@ function renderDetail(item, detail) {
     h("div", { class: "dhead" }, h("h2", { class: item.area === "home" ? "mono" : "" }, item.title),
       h("div", { class: "key mono" }, item.key)),
     h("p", { class: "statement" }, statement(item)),
+    driftBanner(item),
     ...stowBanners(item),
     h("div", { class: "actions" },
-      h("button", { class: "use-left" + (on("use", "left") ? " on" : ""), onclick: () => decide([item.key], "use", "left") },
+      h("button", { class: "use-left" + (on("use", "left") ? " on" : "") + (suggestedSide(item) === "left" ? " suggested" : ""),
+        onclick: () => decide([item.key], "use", "left") },
         h("span", { class: "dot left" }), " ", labels.left),
-      h("button", { class: "use-right" + (on("use", "right") ? " on" : ""), onclick: () => decide([item.key], "use", "right") },
+      h("button", { class: "use-right" + (on("use", "right") ? " on" : "") + (suggestedSide(item) === "right" ? " suggested" : ""),
+        onclick: () => decide([item.key], "use", "right") },
         h("span", { class: "dot right" }), " ", labels.right),
       h("button", { class: on("different") ? "on" : "", onclick: () => decide([item.key], "different") }, "Keep different"),
       h("button", { class: on("ignore") ? "on" : "", onclick: () => decide([item.key], "ignore") }, "Ignore"),
@@ -634,6 +679,19 @@ async function decide(keys, action, source) {
   } catch (e) { toast(e.message, true); }
 }
 
+async function followSuggestions(items) {
+  try {
+    for (const side of ["left", "right"]) {
+      const keys = items.filter((i) => suggestedSide(i) === side).map((i) => ({ key: i.key }));
+      if (keys.length) await api("/api/decide", { action: "use", source: side, items: keys });
+    }
+    await reload();
+    S.checked.clear();
+    render();
+    toast(`Following ${items.length} suggestion${items.length === 1 ? "" : "s"}`);
+  } catch (e) { toast(e.message, true); }
+}
+
 async function decideSub(entry, action, side) {
   try {
     await api("/api/decide", { action, source: side, items: [{ key: entry.sub_key, fingerprint: entry.fingerprint }] });
@@ -666,6 +724,7 @@ document.addEventListener("keydown", (e) => {
     case "2": if (cur) decideAndAdvance(cur, "use", "right"); break;
     case "d": if (cur) decideAndAdvance(cur, "different"); break;
     case "i": if (cur) decideAndAdvance(cur, "ignore"); break;
+    case "s": if (cur && suggestedSide(cur)) decideAndAdvance(cur, "use", suggestedSide(cur)); break;
   }
 });
 

@@ -273,3 +273,13 @@ input.picker {
 .result:hover { background: var(--panel-2); }
 .result .rdesc { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .result .tag { margin-left: 0; }
+
+.tag.warn { background: var(--warn-soft); color: var(--warn); }
+.banner.warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+button.suggested { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--warn); position: relative; }
+button.suggested::after {
+  content: "suggested"; position: absolute; top: -9px; right: -6px; font: 600 9.5px/1 var(--sans);
+  text-transform: uppercase; letter-spacing: .05em; background: var(--warn); color: #fff;
+  padding: 2px 5px; border-radius: 4px;
+}
+.bulk button.suggested::after { display: none; }
