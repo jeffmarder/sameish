@@ -68,8 +68,10 @@ def raw(url, method="GET", headers=None, body=None):
 
 def test_one_time_launch_code_then_cookie(launch_server):
     base, code = launch_server
-    status, headers, _ = raw(f"{base}/?t={code}")
-    assert status == 303 and headers["Location"] == "/"
+    status, headers, body = raw(f"{base}/?t={code}")
+    # Not a redirect (a redirect would lose the SameSite=Strict cookie after the file:// launch
+    # page): a page that sets the cookie and navigates from Sameish's own origin.
+    assert status == 200 and b"location.replace('/')" in body and "Location" not in headers
     cookie = headers["Set-Cookie"]
     assert "HttpOnly" in cookie and "SameSite=Strict" in cookie
     session = cookie.split(";")[0]
@@ -88,7 +90,7 @@ def test_launch_form_post(launch_server):
     base, code = launch_server
     form = {"Content-Type": "application/x-www-form-urlencoded"}
     status, headers, _ = raw(f"{base}/launch", "POST", form, f"t={code}")
-    assert status == 303 and "sameish_session=" in headers["Set-Cookie"]
+    assert status == 200 and "sameish_session=" in headers["Set-Cookie"]
     assert raw(f"{base}/launch", "POST", form, f"t={code}")[0] == 403
 
 

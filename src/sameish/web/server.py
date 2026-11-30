@@ -356,14 +356,29 @@ def make_handler(app: App, token: str, port_ref: list[int], launch: Launch | Non
             return COOKIE in jar and same(jar[COOKIE].value, token)
 
         def _start_session(self) -> None:
-            """Exchange a valid launch code for the session cookie, then load the page."""
-            self.send_response(HTTPStatus.SEE_OTHER)
-            self.send_header("Location", "/")
+            """Exchange a valid launch code for the session cookie, then load the app.
+
+            Not a redirect: when the launch comes from the local launch page (file://), the
+            browser treats a redirect as part of a cross-site navigation and withholds the
+            SameSite=Strict cookie it was just given. This small page sets the cookie, then
+            navigates from Sameish's own origin, which is same-site, so the cookie is sent."""
+            nonce = secrets.token_urlsafe(16)
+            body = ("<!doctype html><meta charset=utf-8><title>sameish</title>"
+                    "<p style='font:15px system-ui;margin:2em'>Opening sameish… "
+                    "<a href='/'>continue</a></p>"
+                    f"<script nonce='{nonce}'>location.replace('/')</script>").encode()
+            self.send_response(HTTPStatus.OK)
             self.send_header("Set-Cookie", f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/")
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Length", "0")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy",
+                             f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; "
+                             "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
             self.end_headers()
+            self.wfile.write(body)
 
         def _send(self, status: int, body: bytes, ctype: str, nonce: str | None = None) -> None:
             self.send_response(status)
@@ -503,12 +518,13 @@ def _run_server(app: App, open_browser: bool, port: int, banner: str = "") -> in
     httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app, token, port_ref, launch))
     port_ref[0] = httpd.server_address[1]
     page = None
+    url = f"http://127.0.0.1:{port_ref[0]}/?t={launch.new()}"
     if open_browser:
         page = _launch_page(port_ref[0], launch.new())
-        print(f"sameish: {banner}opening your browser (press Ctrl-C to stop)", file=sys.stderr)
+        print(f"sameish: {banner}opening your browser. If it doesn't open, use this link (it works once):\n"
+              f"  {url}\n(press Ctrl-C to stop)", file=sys.stderr)
         webbrowser.open(page.as_uri())
     else:
-        url = f"http://127.0.0.1:{port_ref[0]}/?t={launch.new()}"
         print(f"sameish: {banner}review at {url}\n(the link works once; press Ctrl-C to stop)", file=sys.stderr)
     try:
         httpd.serve_forever()
