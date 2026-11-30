@@ -11,6 +11,11 @@ authors = [
 requires-python = ">=3.12"
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/jeffmarder/sameish"
+Repository = "https://github.com/jeffmarder/sameish"
+Issues = "https://github.com/jeffmarder/sameish/issues"
+
 [project.scripts]
 sameish = "sameish.cli:main"
 
