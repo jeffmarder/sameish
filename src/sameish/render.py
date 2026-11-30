@@ -121,10 +121,12 @@ def render(inv: Inventory, show_all: bool = False, width: int | None = None) -> 
         body.append(f"  From repositories ({len(repo)}):")
         body.extend(_wrapped([r.id for r in repo], width, "    "))
     if foreign:
-        body.append(f"  Foreign: AUR, local builds, or dropped from repos ({len(foreign)}):")
-        body.extend(
-            _wrapped([f"{r.id}{'' if r.status == 'explicit' else ' (dep)'}" for r in foreign], width, "    ")
-        )
+        what = ("third-party repositories or local files" if any(r.provider == "rpm" for r in foreign)
+                else "AUR, local builds, or dropped from repos")
+        body.append(f"  Not from the distribution ({what}) ({len(foreign)}):")
+        body.extend(_wrapped(
+            [f"{r.id}{' (' + r.attrs['repository'] + ')' if r.attrs.get('repository') else ''}"
+             f"{'' if r.status == 'explicit' else ' (dep)'}" for r in foreign], width, "    "))
     if unknown_pkgs:
         body.append(f"  Install reason unknown ({len(unknown_pkgs)}):")
         body.extend(_wrapped([r.id for r in unknown_pkgs], width, "    "))

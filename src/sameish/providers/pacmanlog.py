@@ -52,6 +52,7 @@ class Command:
     asexplicit: bool
     targets: list[str] = field(default_factory=list)
     installed: list[str] = field(default_factory=list)
+    requests: bool = True  # False for commands that never ask for packages (e.g. `dnf upgrade`)
 
     def short(self, limit: int = 80) -> str:
         return self.raw if len(self.raw) <= limit else self.raw[: limit - 1] + "…"
@@ -126,6 +127,8 @@ def _ts(text: str) -> datetime | None:
 class History:
     commands: list[Command]
     first_entry: datetime | None
+    # Set when installation is known to have ended at a specific time (e.g. Anaconda logs).
+    install_end: datetime | None = None
 
     @property
     def installer_commands(self) -> list[Command]:
@@ -134,6 +137,9 @@ class History:
     @property
     def install_session(self) -> tuple[datetime, datetime] | None:
         inst = self.installer_commands
+        if self.install_end is not None:
+            start = inst[0].start if inst else datetime.min.replace(tzinfo=self.install_end.tzinfo)
+            return start, self.install_end
         if not inst:
             return None
         start = inst[0].start
@@ -178,7 +184,8 @@ class History:
             if c.start - BEFORE <= mtime <= c.end + AFTER:
                 return ("installer" if c.installer else "package-tooling"), c
         session = self.install_session
-        if session and session[0] <= mtime < session[1]:
+        if session and mtime < session[1]:
+            # Anything last written before installation finished predates the user's own changes.
             return "installer", None
         return "other", None
 

@@ -64,6 +64,8 @@ ETC_RULES: tuple[Rule, ...] = (
     Rule("/etc/group", C.MACHINE, "local groups (membership changes need their own model)"),
     Rule("/etc/subuid", C.MACHINE, "local account id ranges"),
     Rule("/etc/subgid", C.MACHINE, "local account id ranges"),
+    Rule("/etc/nvme/", C.MACHINE, "NVMe host identifiers"),
+    Rule("/etc/machine-info", C.MACHINE, "machine identity"),
     # Generated state: produced by tools, not preferences.
     Rule("/etc/passwd-", C.GENERATED, "shadow-utils backup"),
     Rule("/etc/group-", C.GENERATED, "shadow-utils backup"),
@@ -83,6 +85,10 @@ ETC_RULES: tuple[Rule, ...] = (
     Rule("/etc/lvm/backup/", C.GENERATED, "LVM metadata backups"),
     Rule("/etc/.updated", C.GENERATED, "systemd update marker"),
     Rule("/etc/mkinitcpio.d/*.preset", C.GENERATED, "kernel preset (written per installed kernel)"),
+    Rule("/etc/systemd/system.control/", C.GENERATED, "runtime unit properties (systemctl set-property)"),
+    Rule("/etc/pki/ca-trust/extracted/", C.GENERATED, "CA bundle (update-ca-trust)"),
+    Rule("/etc/selinux/targeted/active/", C.GENERATED, "compiled SELinux policy store"),
+    Rule("/etc/alternatives/", C.GENERATED, "alternatives symlinks (managed by alternatives)"),
 )
 
 # Directory names never descended into anywhere under a scanned root.

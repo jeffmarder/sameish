@@ -53,9 +53,18 @@ def apply_package_provenance(
     counts = {"requested_after_install": 0, "picked_in_installer": 0, "from_installer": 0, "installed_by_other_command": 0, "no_history": 0}
 
     for r in resources:
-        if r.kind != "package" or r.status != "explicit":
+        if r.kind != "package" or r.status not in ("explicit", "unknown"):
             continue
-        name = r.id
+        name = r.attrs.get("name") or r.id  # history records plain names (no ".i686")
+        if r.status == "unknown":
+            origin = first.get(name)
+            if origin is not None and origin.installer:
+                counts["from_installer"] += 1
+                r.classification = C.BASELINE
+                r.attrs["installer_step"] = origin.index
+                r.attrs["installer_targets"] = " ".join(origin.targets) or origin.short(120)
+                r.evidence.append(f"installed by the installer on {_when(origin)}; no install reason recorded")
+            continue
         if name in requested:
             c = requested[name]
             counts["requested_after_install"] += 1
@@ -78,6 +87,12 @@ def apply_package_provenance(
             r.evidence.append(
                 f"installed by the installer on {_when(origin)} (step requesting: {' '.join(origin.targets)})"
             )
+        elif origin is not None and not origin.requests:
+            counts["installed_automatically"] = counts.get("installed_automatically", 0) + 1
+            r.classification = C.GENERATED
+            r.evidence.append(
+                f"installed automatically by `{origin.short()}` on {_when(origin)} (e.g. a new kernel), not requested"
+            )
         elif origin is not None:
             counts["installed_by_other_command"] += 1
             r.attrs["requested"] = origin.start.isoformat()
@@ -86,19 +101,19 @@ def apply_package_provenance(
             )
         else:
             counts["no_history"] += 1
-            r.evidence.append("no install record in pacman.log")
+            r.evidence.append("no install record in the package manager's history")
 
     notes = []
     if not history.starts_with_installation:
-        notes.append("pacman.log does not begin with an installer run; installation packages may be counted as yours")
+        notes.append("package history does not begin with an installer run; installation packages may be counted as yours")
     if history.first_entry:
-        notes.append(f"pacman.log history begins {history.first_entry.date().isoformat()}")
+        notes.append(f"package history begins {history.first_entry.date().isoformat()}")
     return Coverage("package-history", counts, notes)
 
 
 def _resource_mtime(r: Resource, root: Path) -> datetime | None:
     value = r.attrs.get("modified")
-    if value is None and r.provider == "pacman" and r.kind == "config-file":
+    if value is None and r.provider in ("pacman", "rpm") and r.kind == "config-file":
         try:
             value = mtime_iso(os.lstat(root / r.id.lstrip("/")).st_mtime)
         except OSError:
@@ -113,7 +128,7 @@ def apply_file_provenance(resources: list[Resource], history: History, root: Pat
         if r.kind == "package":
             continue
         changeable = (r.classification == C.CANDIDATE) or (
-            r.classification == C.SELECTED and r.provider == "pacman" and r.status == "modified"
+            r.classification == C.SELECTED and r.provider in ("pacman", "rpm") and r.status == "modified"
         )
         if not changeable:
             continue
@@ -132,14 +147,14 @@ def apply_file_provenance(resources: list[Resource], history: History, root: Pat
             r.classification = C.GENERATED
             r.attrs["written_by"] = cmd.raw if cmd else None
             note = f"{what} written while `{cmd.short()}` ran (package scripts or hooks)"
-            if r.provider == "pacman":
+            if r.provider in ("pacman", "rpm"):
                 note += "; earlier edits of yours may also be present"
             r.evidence.append(note)
         else:
             counts["modified_independently"] += 1
             r.evidence.append(f"{what} modified {mtime.date().isoformat()}, outside any pacman activity")
     notes = [
-        "file times are matched to pacman command windows; an edit you made during a pacman run, "
+        "file times are matched to package manager transactions; an edit you made during a transaction, "
         "or a daemon writing its own state, can be misattributed",
     ]
     return Coverage("file-history", counts, notes)

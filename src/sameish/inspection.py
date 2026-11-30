@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import platform
 from pathlib import Path
 
@@ -9,9 +10,10 @@ from . import __version__
 from .etcscan import scan_etc
 from .homescan import scan_home
 from .model import Coverage, Inventory
-from .osinfo import is_arch_like, read_os_release
+from .osinfo import is_arch_like, is_fedora_like, read_os_release
 from .provenance import apply_file_provenance, apply_package_provenance, read_installer_selections
-from .providers import pacman
+from .providers import pacman, rpm
+from .providers.dnfhistory import anaconda_install_end, parse_history
 from .providers.pacmanlog import parse_log
 from .runner import Runner
 
@@ -19,8 +21,8 @@ NOT_YET = [
     "systemd services beyond enablement links in /etc (runtime state, presets, masks)",
     "hardware and environment facts",
     "home: files below the first level of the config directory, ~/.local, Flatpak and GSettings values",
-    "software installed outside pacman (~/.local/bin, cargo, npm, uv tool, mise)",
-    "owned /etc files outside package backup lists",
+    "software installed outside the package manager (~/.local/bin, cargo, npm, uv tool, mise, Flatpak)",
+    "Arch: owned /etc files outside package backup lists (pacman -Qkk not run)",
 ]
 
 
@@ -39,12 +41,20 @@ def inspect(
 
     if os_release is None:
         inv.warnings.append("os-release not found; operating system unknown")
-    if not (os_release and is_arch_like(os_release)):
-        inv.warnings.append("no package provider for this OS yet (Arch only); packages and /etc not inventoried")
-    elif runner.which("pacman") is None:
-        inv.warnings.append("Arch-like OS but pacman not found; packages and /etc not inventoried")
+    if os_release and is_arch_like(os_release):
+        if runner.which("pacman") is None:
+            inv.warnings.append("Arch-like OS but pacman not found; packages and /etc not inventoried")
+        else:
+            _inspect_arch(inv, runner, root)
+    elif os_release and is_fedora_like(os_release):
+        if (root / "run/ostree-booted").exists():
+            inv.warnings.append("rpm-ostree (image-based) systems are not supported yet; packages and /etc not inventoried")
+        elif runner.which("rpm") is None:
+            inv.warnings.append("Fedora-like OS but rpm not found; packages and /etc not inventoried")
+        else:
+            _inspect_rpm(inv, runner, root)
     else:
-        _inspect_arch(inv, runner, root)
+        inv.warnings.append("no package provider for this OS yet (Arch and Fedora only); packages and /etc not inventoried")
 
     if home is not None:
         hs = scan_home(home, root)
@@ -85,3 +95,55 @@ def _inspect_arch(inv: Inventory, runner: Runner, root: Path) -> None:
                 if cov.area == "packages":
                     cov.notes = [n for n in cov.notes if not n.startswith("explicit installs include")]
         inv.coverage.append(apply_file_provenance(inv.resources, history, root))
+
+
+def _inspect_rpm(inv: Inventory, runner: Runner, root: Path) -> None:
+    result, _reasons = rpm.collect(runner, root)
+    inv.resources.extend(result.resources)
+    inv.coverage.extend(result.coverage)
+    inv.warnings.extend(result.warnings)
+
+    if result.ownership_known:
+        scan = scan_etc(root, result.owned_files, result.owned_dirs)
+        inv.resources.extend(scan.resources)
+        inv.coverage.append(scan.coverage)
+    else:
+        inv.warnings.append("/etc scan skipped: without package ownership every file looks unowned")
+
+    history = _dnf_history(inv, runner)
+    if history is None:
+        return
+    history, repos = history
+    history.install_end = anaconda_install_end(root, history)
+    for r in inv.resources:
+        if r.kind == "package" and r.provider == "rpm":
+            repo = repos.get(r.attrs.get("name") or r.id)
+            if repo:
+                r.attrs["repository"] = repo
+                r.attrs["foreign"] = repo not in rpm.DISTRO_REPOS
+                if r.attrs["foreign"]:
+                    r.evidence.append(f"installed from a non-distribution repository: {repo}")
+    inv.coverage.append(apply_package_provenance(inv.resources, history))
+    inv.coverage.append(apply_file_provenance(inv.resources, history, root))
+
+
+def _dnf_history(inv: Inventory, runner: Runner):
+    if runner.which("dnf") is None:
+        inv.warnings.append("dnf not found; cannot tell installer choices from yours")
+        return None
+    listing = runner.run(["dnf", "history", "list", "--json"])
+    try:
+        ids = [t["id"] for t in json.loads(listing.stdout) if isinstance(t, dict) and isinstance(t.get("id"), int)]
+    except (ValueError, TypeError, KeyError):
+        ids = []
+    if not listing.ok or not ids:
+        inv.warnings.append("dnf history unavailable; cannot tell installer choices from yours")
+        return None
+    info = runner.run(["dnf", "history", "info", f"{min(ids)}..{max(ids)}", "--json"])
+    try:
+        if not info.ok:
+            raise ValueError(info.error or info.stderr.strip() or f"exit {info.returncode}")
+        return parse_history(info.stdout)
+    except ValueError as exc:
+        inv.warnings.append(f"dnf history unreadable ({exc}); cannot tell installer choices from yours")
+        return None

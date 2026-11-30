@@ -34,11 +34,11 @@ def test_output_is_deterministic(pacman_results, arch_root):
 
 def test_unsupported_os(tmp_path):
     (tmp_path / "etc").mkdir()
-    (tmp_path / "etc" / "os-release").write_text("ID=fedora\nNAME=Fedora Linux\n")
+    (tmp_path / "etc" / "os-release").write_text("ID=debian\nNAME=Debian GNU/Linux\n")
     runner = FixtureRunner({}, tools=set())
     inv = inspect(runner, root=tmp_path, machine="x86_64")
     assert inv.resources == []
-    assert any("Arch only" in w for w in inv.warnings)
+    assert any("Arch and Fedora only" in w for w in inv.warnings)
     assert runner.calls == []
 
 

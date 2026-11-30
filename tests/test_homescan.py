@@ -15,7 +15,7 @@ def fake_home(tmp_path: Path) -> tuple[Path, Path]:
     skel.mkdir(parents=True)
     (skel / ".bashrc").write_text("# skel bashrc\n")
     (skel / ".bash_profile").write_text("# skel profile\n")
-    (root / "etc" / "os-release").write_text("ID=fedora\nNAME=Fedora Linux\n")
+    (root / "etc" / "os-release").write_text("ID=debian\nNAME=Debian GNU/Linux\n")
 
     home = tmp_path / "home" / "u"
     cfg = home / ".config"
@@ -148,4 +148,4 @@ def test_home_scanned_on_unsupported_os(fake_home):
     root, home = fake_home
     inv = inspect(FixtureRunner({}, tools=set()), root=root, machine="x86_64", home=home)
     assert any(r.scope == "user" for r in inv.resources)
-    assert any("Arch only" in w for w in inv.warnings)
+    assert any("Arch and Fedora only" in w for w in inv.warnings)

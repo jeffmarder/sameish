@@ -33,3 +33,8 @@ def read_os_release(root: Path) -> dict[str, str] | None:
 def is_arch_like(os_release: dict[str, str]) -> bool:
     ids = {os_release.get("ID", "")} | set(os_release.get("ID_LIKE", "").split())
     return "arch" in ids
+
+
+def is_fedora_like(os_release: dict[str, str]) -> bool:
+    ids = {os_release.get("ID", "")} | set(os_release.get("ID_LIKE", "").split())
+    return bool(ids & {"fedora", "rhel", "centos"})
