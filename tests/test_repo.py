@@ -20,7 +20,6 @@ FEDORA = {
 
 
 def lookup(pkg, index=FEDORA, providers=None):
-    import re
     by_token, by_url = {}, {}
     from sameish.repo import _name_tokens, _project_url, _url
     for n, meta in index.items():

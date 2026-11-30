@@ -20,6 +20,7 @@ from pathlib import Path
 from .etcscan import mtime_iso
 from .model import Classification, Coverage, Resource
 from .rules import SKIP_DIR_NAMES, Rule, classify
+import contextlib
 
 C = Classification
 
@@ -518,10 +519,8 @@ def _visit_dir(scan, ctx, path, ident, in_config, counts) -> None:
 
 def _visit_file(scan, ctx, path, ident, st, in_config, counts) -> None:
     attrs = {"size": st.st_size, "modified": mtime_iso(st.st_mtime)}
-    try:
+    with contextlib.suppress(OSError):
         attrs["fingerprint"] = fingerprint_file(path, st)
-    except OSError:
-        pass
     skel_file = ctx.skel / path.name
     if not in_config and skel_file.is_file():
         counts["compared_with_skel"] += 1

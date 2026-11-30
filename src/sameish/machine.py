@@ -17,15 +17,15 @@ import shlex
 import shutil
 import stat
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
 from .content import ContentError, _allowed
-from .homescan import DIGEST_SIZE_LIMIT, HOME_RULES, PROFILE_MARKERS
+from .homescan import DIGEST_SIZE_LIMIT, HOME_RULES
 from .model import Classification
 from .osinfo import is_arch_like, is_fedora_like, read_os_release
-from .rules import SKIP_DIR_NAMES, classify
+from .rules import classify
 from .runner import LocalRunner, Runner
 
 C = Classification
@@ -189,8 +189,6 @@ def probe(requests: list[dict[str, Any]], home: Path, root: Path = Path("/"),
         if kind == "os":
             out.append({"family": family, "id": osr.get("ID"),
                         "tools": {t: runner.which(t) is not None for t in ("pacman", "dnf", "sudo", "stow", "systemctl")}})
-        elif kind == "packages":
-            out.append(_probe_packages(req, family, runner, refresh_metadata))
         elif kind == "query":
             from .repo import query
             out.append(query(family, runner, str(req.get("text", ""))[:200], refresh_metadata))
@@ -211,36 +209,6 @@ def probe(requests: list[dict[str, Any]], home: Path, root: Path = Path("/"),
         else:
             out.append({"error": f"unknown probe {kind!r}"})
     return out
-
-
-def _probe_packages(req: dict[str, Any], family: str, runner: Runner, refresh: bool) -> dict[str, Any]:
-    names = [n for n in req.get("names", []) if SAFE_NAME.match(n)]
-    paths = [p for p in req.get("paths", []) if re.match(r"^/usr/s?bin/[A-Za-z0-9@._+-]+$", p)]
-    result: dict[str, Any] = {"available": [], "providers": {}, "error": None}
-    if family == "arch":
-        for n in names:
-            r = runner.run(["pacman", "-Si", "--", n])
-            if r.returncode == 0:
-                result["available"].append(n)
-        for p in paths:
-            r = runner.run(["pacman", "-Fq", "--", p.lstrip("/")])
-            result["providers"][p] = sorted({ln.split("/")[-1] for ln in _lines(r)})
-    elif family == "fedora":
-        base = ["dnf", "repoquery", "--available", "--qf", "%{name}\n"]
-        if not refresh:
-            base.insert(1, "-C")
-        if names:
-            r = runner.run(base + ["--"] + names)
-            if r.returncode != 0 or "no cache for repository" in r.stderr:
-                result["error"] = ("repository metadata not cached; run with --refresh-metadata"
-                                   if "cache" in r.stderr.lower() else (r.stderr.strip()[-200:] or "dnf failed"))
-            result["available"] = sorted(set(_lines(r)) & set(names))
-        for p in paths:
-            r = runner.run(base + ["--whatprovides", p])
-            result["providers"][p] = sorted(set(_lines(r)))
-    else:
-        result["error"] = "no package manager support on this machine"
-    return result
 
 
 def _probe_stow(req: dict[str, Any], home: Path, runner: Runner) -> dict[str, Any]:
@@ -289,7 +257,7 @@ class Machine:
 
 
 def backup_tag() -> str:
-    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
 def _state_backups(home: Path) -> Path:

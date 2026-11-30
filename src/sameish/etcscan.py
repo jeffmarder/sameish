@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import stat
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 from .model import Classification, Coverage, Resource
@@ -132,7 +132,7 @@ def _is_unit_link(lpath: str) -> bool:
 
 
 def mtime_iso(ts: float) -> str:
-    return datetime.fromtimestamp(int(ts), timezone.utc).isoformat()
+    return datetime.fromtimestamp(int(ts), UTC).isoformat()
 
 
 def _apply_rule(path: str, is_dir: bool, default: Classification, evidence: list[str]) -> Classification:

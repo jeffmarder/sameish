@@ -58,7 +58,7 @@ def test_items_have_stable_keys_and_states():
 
 def test_decision_lifecycle(state):
     left, right = pair()
-    cmp, items, store = session(left, right)
+    _cmp, items, store = session(left, right)
     k = by_key(items)
     store.decide(k["package:fd"], "use", source="aaaa")
     store.decide(k["home:~/.config/htop"], "different")

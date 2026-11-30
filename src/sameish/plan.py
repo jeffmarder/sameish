@@ -62,10 +62,6 @@ def _user_resources(inv: dict[str, Any]) -> dict[str, dict[str, Any]]:
             if r.get("scope") == "user" and r["kind"] in ("config-file", "config-dir", "symlink")}
 
 
-def _packages(inv: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {r["id"]: r for r in inv["resources"] if r["kind"] == "package"}
-
-
 def _files_of(res: dict[str, Any] | None) -> dict[str, str] | None:
     """{rel: fingerprint} for a home resource ("" for a single file)."""
     if res is None:
@@ -153,7 +149,7 @@ def _resolve_packages(plan: Plan, pkg_requests, inv, machines, refresh: bool, eq
         missing = [item for item, _ in reqs if "availability" not in item.detail]
         if missing:
             plan.notes.extend(enrich(missing, inv, machines, refresh, equivalences))
-        for item, src in reqs:
+        for item, _src in reqs:
             av = item.detail.get("availability") or {"status": "unknown", "reason": "not looked up"}
             name = av.get("source_name") or item.title
             op = Op(item.key, dest, "package-install", f"install {name}", privileged=True,
@@ -316,9 +312,11 @@ def _probe_units_and_stow(plan: Plan, machines: dict[str, Machine]) -> None:
                 else {"kind": "stow", "dir": o.params["dir"], "package": o.params["package"]} for o in ops]
         try:
             answers = machines[side].probe(reqs)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             answers = [{"error": str(exc)}] * len(ops)
-        for o, a in zip(ops, answers):
+        if len(answers) != len(ops):  # never leave an unchecked operation "ready"
+            answers = [{"error": "the machine didn't answer every check; plan again"}] * len(ops)
+        for o, a in zip(ops, answers, strict=True):
             if o.kind == "service-enable" and not a.get("exists"):
                 o.status = "blocked"
                 o.reason = a.get("error") or "unit not installed there (install its package first, then plan again)"

@@ -174,7 +174,7 @@ def test_stow_file_link_compares_with_plain_copy(fake_home):
 
 
 def test_links_outside_home_or_through_symlinks_are_not_followed(fake_home, tmp_path):
-    root, home = fake_home
+    _root, home = fake_home
     outside = tmp_path / "elsewhere" / "pkg" / ".config"
     outside.mkdir(parents=True)
     (outside / "x.conf").write_text("secret")

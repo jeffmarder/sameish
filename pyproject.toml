@@ -21,8 +21,21 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "pytest>=8",
+    "ruff>=0.17.6",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "SIM", "RUF"]
+ignore = [
+    "E501",    # long lines: readability over a hard limit
+    "RUF001", "RUF002", "RUF003",  # intentional typographic characters in UI text
+    "SIM108", "SIM102",  # explicit ifs read better in places
+]

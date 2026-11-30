@@ -38,7 +38,7 @@ def test_collect_packages(runner):
     assert rs["yay-bin"].attrs["foreign"] is True
     assert rs["libfoo-git"].classification == C.CANDIDATE
     assert rs["libfoo-git"].status == "dependency"
-    assert not any("AUR" == e for e in rs["yay-bin"].evidence)  # foreign is not assumed AUR
+    assert not any(e == "AUR" for e in rs["yay-bin"].evidence)  # foreign is not assumed AUR
     pkg_cov = next(c for c in result.coverage if c.area == "packages")
     assert pkg_cov.counts == {
         "installed": 7, "explicit": 4, "dependency": 3, "unknown_reason": 0, "foreign": 2,

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +30,7 @@ class Equivalences:
     records: list[dict[str, Any]]
 
     @classmethod
-    def load(cls, path: Path | None = None) -> "Equivalences":
+    def load(cls, path: Path | None = None) -> Equivalences:
         path = path or _default_path()
         try:
             data = json.loads(path.read_text())
@@ -57,7 +57,7 @@ class Equivalences:
     def confirm(self, family: str, names: list[str], other_family: str, other_names: list[str]) -> None:
         rec = {"a": {"family": family, "names": sorted(set(names))},
                "b": {"family": other_family, "names": sorted(set(other_names))},
-               "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+               "at": datetime.now(UTC).isoformat(timespec="seconds")}
         if not _valid(rec) or family == other_family:
             raise ValueError("an equivalence needs valid package names on two different distributions")
         self.forget(family, names, other_family)

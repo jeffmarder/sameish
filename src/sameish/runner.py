@@ -6,7 +6,8 @@ import os
 import shutil
 import subprocess
 from dataclasses import dataclass
-from typing import Protocol, Sequence
+from typing import Protocol
+from collections.abc import Sequence
 
 
 @dataclass(frozen=True)

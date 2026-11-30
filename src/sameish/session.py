@@ -18,7 +18,7 @@ import hashlib
 import json
 import os
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
@@ -99,7 +99,6 @@ def build_items(cmp: Comparison) -> list[Item]:
             ))
 
     # Packages: one item per package (or matched pair across distributions).
-    left_chosen = {m.name for m in cmp.package_matches_left}
     right_chosen = {m.name for m in cmp.package_matches_right}
     paired: set[tuple[str, str]] = set()
     for m in cmp.package_matches_left:
@@ -153,7 +152,7 @@ class DecisionStore:
     data: dict[str, Any]
 
     @classmethod
-    def for_peers(cls, left: dict[str, Any], right: dict[str, Any], base: Path | None = None) -> "DecisionStore":
+    def for_peers(cls, left: dict[str, Any], right: dict[str, Any], base: Path | None = None) -> DecisionStore:
         base = base or state_dir()
         path = base / "peers" / f"{pair_key(left['machine_key'], right['machine_key'])}.json"
         try:
@@ -181,7 +180,7 @@ class DecisionStore:
         if action not in ACTIONS:
             raise ValueError(f"unknown action {action!r}")
         record = {"action": action, "fingerprint": item.fingerprint, "state": item.state,
-                  "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+                  "at": datetime.now(UTC).isoformat(timespec="seconds")}
         if action == "use":
             if not source:
                 raise ValueError("'use' needs the machine whose version is wanted")
@@ -279,7 +278,7 @@ def annotate_drift(items: list[Item], store: DecisionStore) -> None:
 def record_agreement(cmp: Comparison, store: DecisionStore) -> int:
     """Remember everything that is the same on both machines now. Returns how many changed."""
     agreed = store.data.setdefault("agreed", {})
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    now = datetime.now(UTC).isoformat(timespec="seconds")
     changed = 0
     for key, value in cmp.same.items():
         old = agreed.get(key)

@@ -1,5 +1,4 @@
 import base64
-import os
 from pathlib import Path
 
 import pytest
@@ -64,7 +63,7 @@ def session(world, machines=None):
 
 
 def decide(world, key, action, side=None, fingerprint=None):
-    cmp, items, store, inv, machines = session(world)
+    cmp, items, store, _inv, _machines = session(world)
     item = next((i for i in items if i.key == key), None)
     if item is None:  # key-level decision
         from sameish.session import Item
@@ -125,7 +124,7 @@ def test_key_level_patch_and_secret_protection(world):
     from sameish.content import compare_setting, read_setting
     from sameish.web.server import _fp
 
-    cmp, items, store, inv, machines = session(world)
+    cmp, _items, _store, _inv, machines = session(world)
     left = read_setting("~/.config/kdeglobals", world["left"][1])
     right = read_setting("~/.config/kdeglobals", world["right"][1])
     (f,) = compare_setting(left, right)
@@ -178,7 +177,7 @@ def test_package_and_service_ops(world):
     from sameish.repo import DNF_ROOT_CACHE
     from sameish.session import Item
 
-    cmp, items, store, inv, _ = session(world)
+    cmp, items, _store, inv, _ = session(world)
     index = "\n".join([
         "fzf\thttps://github.com/junegunn/fzf\tCommand-line fuzzy finder",
         "golang-github-jesseduffield-lazygit\thttps://github.com/jesseduffield/lazygit\tSimple terminal UI for git",
@@ -217,7 +216,7 @@ def test_package_and_service_ops(world):
 
 
 def test_failed_command_stops(world):
-    cmp, items, store, inv, _ = session(world)
+    cmp, _items, _store, _inv, _ = session(world)
     machines = {s: FakeMachine(world[s][1], world[s][0], rc=1) for s in ("left", "right")}
     from sameish.plan import Plan
     plan = Plan(cmp.left, cmp.right, ops=[
@@ -254,8 +253,8 @@ def _stow_krunner(world):
 
 
 def test_stow_managed_setting_compares_and_copies_out(world):
-    link, source, plain = _stow_krunner(world)
-    cmp, items, *_ = session(world)
+    _link, _source, plain = _stow_krunner(world)
+    _cmp, items, *_ = session(world)
     item = next(i for i in items if i.key == "home:~/.config/krunnerrc")
     assert item.state == "differs"  # not "only on the desktop"
     assert item.left["stow"]["package"] == "krunner" and "stow" not in item.right
@@ -267,7 +266,7 @@ def test_stow_managed_setting_compares_and_copies_out(world):
 
 
 def test_writes_to_stow_managed_side_go_to_the_source(world):
-    link, source, plain = _stow_krunner(world)
+    link, source, _plain = _stow_krunner(world)
     decide(world, "home:~/.config/krunnerrc", "use", "right")
     plan, machines = plan_for(world)
     (op,) = [o for o in plan.ops if o.item == "home:~/.config/krunnerrc"]
@@ -298,7 +297,7 @@ def test_ui_plan_and_apply_flow(world):
     from sameish.web.server import App, make_handler
     from test_web import TOKEN, call
 
-    cmp, items, store, inv, machines = session(world)
+    _cmp, _items, _store, inv, machines = session(world)
     snapshots = {"L": inv["left"], "R": inv["right"]}
 
     def loader(spec):
@@ -320,7 +319,7 @@ def test_ui_plan_and_apply_flow(world):
         plan = json.loads(call(f"{base}/api/plan")[1])
         assert plan["ready"] == 1 and plan["ops"][0]["kind"] == "file-write"
         assert call(f"{base}/api/apply", {"allow_removals": False})[0] == 400  # no explicit confirmation
-        status, body = call(f"{base}/api/apply", {"confirm": "apply", "allow_removals": False})
+        status, _body = call(f"{base}/api/apply", {"confirm": "apply", "allow_removals": False})
         assert status == 200
         for _ in range(100):
             job = json.loads(call(f"{base}/api/apply")[1])

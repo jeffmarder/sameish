@@ -23,11 +23,11 @@ from urllib.parse import parse_qs, urlparse
 from ..availability import enrich
 from ..compare import compare
 from ..equivalence import Equivalences, family_of
-from ..content import ContentError, compare_setting, read_setting
+from ..content import compare_setting
 from ..session import (
     DecisionStore, Item, annotate_drift, apply_decisions, build_items, record_agreement, save_last_session,
 )
-from ..transport import TransportError, run_remote
+from ..transport import TransportError
 
 ASSETS = Path(__file__).parent
 
@@ -170,7 +170,7 @@ class App:
                           refresh_metadata=self.refresh_metadata, equivalences=eqv)
         self.last_plan = plan
         out = plan.to_dict()
-        for op, d in zip(plan.ops, out["ops"]):
+        for op, d in zip(plan.ops, out["ops"], strict=True):
             d["command"] = command_preview(op) if op.kind not in ("file-write", "file-delete", "keys-patch") else ""
             d["ready"] = op.status == "ready" and (allow_removals or not op.destructive)
         out["installs"] = {}
@@ -204,7 +204,7 @@ class App:
                 job["log"].append("Inspecting both machines again…")
                 self.refresh()
                 job["log"].append("Done.")
-            except Exception as exc:  # noqa: BLE001 - report to the page
+            except Exception as exc:
                 job["error"] = str(exc)
             finally:
                 self.last_plan = None
@@ -232,7 +232,7 @@ class App:
             return {"error": "no live machine to search", "results": installed[:20]}
         try:
             (found,) = machine.probe([{"kind": "query", "text": text}], refresh_metadata=self.refresh_metadata)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return {"error": str(exc), "results": installed[:20]}
         names = {r["name"] for r in installed}
         results = installed[:20] + [r for r in found.get("results", []) if r["name"] not in names]

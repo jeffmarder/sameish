@@ -82,7 +82,7 @@ def enrich(items: list[Item], inv: dict[str, dict[str, Any]], machines: dict[str
         try:
             osinfo, found = machine.probe([{"kind": "os"}, {"kind": "search", "packages": req}],
                                           refresh_metadata=refresh_metadata)
-        except Exception as exc:  # noqa: BLE001 - availability is best effort
+        except Exception as exc:
             osinfo, found = {}, {"error": str(exc), "results": {}}
         if found.get("error"):
             notes.append(f"package availability unknown on {'the left' if dest == 'left' else 'the right'} "

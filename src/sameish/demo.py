@@ -6,7 +6,6 @@ simulated, and the decision state lives in the same temporary directory."""
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import shlex
 import sys
@@ -158,7 +157,7 @@ class DemoRunner(FixtureRunner):
 class DemoMachine(LocalMachine):
     """A demo machine: real files in a temporary home, simulated package manager."""
 
-    def __init__(self, world: "DemoWorld", name: str) -> None:
+    def __init__(self, world: DemoWorld, name: str) -> None:
         family = "arch" if name == "laptop" else "fedora"
         runner = DemoRunner(family)
         runner.units = {u.split(" ")[0] for u in SERVICES["desktop" if name == "laptop" else "laptop"]} | \
@@ -216,7 +215,7 @@ class DemoWorld:
                             {"area": "etc-scan", "counts": {}, "notes": []}]
         cat = CATALOG[family]
         for pkg in sorted(self.packages[name]):
-            desc, url, bins, apps = cat.get(pkg, ("", "", [], []))
+            desc, url, _bins, _apps = cat.get(pkg, ("", "", [], []))
             attrs = {"version": "1.0-1", "url": url, "description": desc, "name": pkg,
                      "foreign": pkg in FOREIGN[name]}
             if pkg in DISTRO_SPECIFIC:

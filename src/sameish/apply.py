@@ -8,7 +8,8 @@ import base64
 import hashlib
 import json
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from .content import parse_keys, redact
 from .machine import SAFE_NAME, Machine

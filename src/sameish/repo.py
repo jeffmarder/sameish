@@ -81,9 +81,9 @@ def arch_index(runner: Runner) -> tuple[dict[str, dict[str, str]], str | None]:
 
 def fedora_index(runner: Runner, refresh: bool = False) -> tuple[dict[str, dict[str, str]], str | None]:
     qf = ["--available", "--qf", "%{name}\t%{url}\t%{summary}\n"]
-    attempts = [["dnf", "repoquery"] + qf] if refresh else [
-        ["dnf", "repoquery", "-C", *DNF_ROOT_CACHE] + qf,  # the system's cache, read-only
-        ["dnf", "repoquery", "-C"] + qf,  # the user's own cache
+    attempts = [["dnf", "repoquery", *qf]] if refresh else [
+        ["dnf", "repoquery", "-C", *DNF_ROOT_CACHE, *qf],  # the system's cache, read-only
+        ["dnf", "repoquery", "-C", *qf],  # the user's own cache
     ]
     last = ""
     for argv in attempts:
@@ -210,7 +210,7 @@ def find_candidates(pkg: dict[str, Any], index: dict[str, dict[str, str]],
     top = sorted(c for c, (s, _) in scored.items() if s == best)
     evidence = sorted({w for c in top for w in scored[c][1]})
     if best >= 75 and len(top) > 3:
-        return {"status": "possible", "candidates": top[:6], "evidence": evidence + [f"{len(top)} candidates"]}
+        return {"status": "possible", "candidates": top[:6], "evidence": [*evidence, f"{len(top)} candidates"]}
     return {"status": "other-name" if best >= 75 else "possible", "candidates": top, "evidence": evidence}
 
 

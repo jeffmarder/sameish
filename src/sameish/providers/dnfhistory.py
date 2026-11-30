@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
@@ -34,13 +34,9 @@ def nevra_name(nevra: str) -> str:
     return parts[0] if len(parts) == 3 else nevra
 
 
-def nevra_arch(nevra: str) -> str:
-    return nevra.rsplit(".", 1)[-1] if "." in nevra else ""
-
-
 def _ts(value: Any) -> datetime | None:
     if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(value, timezone.utc)
+        return datetime.fromtimestamp(value, UTC)
     return None
 
 
@@ -130,7 +126,7 @@ def anaconda_install_end(root: Path, history: History) -> datetime | None:
         mtimes.append(os.lstat(logdir).st_mtime)
     except OSError:
         return None
-    last = datetime.fromtimestamp(max(mtimes), timezone.utc)
+    last = datetime.fromtimestamp(max(mtimes), UTC)
     end = last + SESSION_TAIL
     later = [c.start for c in history.commands if not c.installer and c.start > last]
     return min([end, *later[:1]])

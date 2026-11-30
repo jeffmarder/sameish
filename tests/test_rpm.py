@@ -1,7 +1,7 @@
 """Fedora provider tests. All output is synthetic, modelled on rpm 6 / dnf5 formats."""
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 import pytest
@@ -13,11 +13,11 @@ from sameish.providers import rpm
 from sameish.providers.dnfhistory import command_verb, nevra_name, parse_history
 from sameish.runner import CommandResult, FixtureRunner
 
-T0 = datetime(2025, 10, 23, 4, 0, tzinfo=timezone.utc).timestamp()  # image build
-T_INSTALL = datetime(2026, 2, 25, 18, 52, tzinfo=timezone.utc).timestamp()  # Anaconda
-T_UPGRADE = datetime(2026, 2, 25, 18, 57, tzinfo=timezone.utc).timestamp()
-T_USER = datetime(2026, 2, 25, 19, 10, tzinfo=timezone.utc).timestamp()
-T_LATER = datetime(2026, 3, 10, 12, 0, tzinfo=timezone.utc).timestamp()
+T0 = datetime(2025, 10, 23, 4, 0, tzinfo=UTC).timestamp()  # image build
+T_INSTALL = datetime(2026, 2, 25, 18, 52, tzinfo=UTC).timestamp()  # Anaconda
+T_UPGRADE = datetime(2026, 2, 25, 18, 57, tzinfo=UTC).timestamp()
+T_USER = datetime(2026, 2, 25, 19, 10, tzinfo=UTC).timestamp()
+T_LATER = datetime(2026, 3, 10, 12, 0, tzinfo=UTC).timestamp()
 
 PACKAGES = "\n".join([
     "bash\tx86_64\t0:5.3.15-2.fc45\thttps://www.gnu.org/software/bash\tThe GNU Bourne Again shell",
@@ -138,7 +138,7 @@ def fedora_root(tmp_path: Path) -> Path:
     logs.mkdir(parents=True)
     (logs / "anaconda.log").write_text("log")
 
-    iso = lambda ts: datetime.fromtimestamp(ts, timezone.utc).isoformat()  # noqa: E731
+    iso = lambda ts: datetime.fromtimestamp(ts, UTC).isoformat()  # noqa: E731
     touch(logs / "anaconda.log", iso(T_INSTALL))
     touch(logs, iso(T_INSTALL))
     touch(etc / "sysconfig" / "anaconda", iso(T_INSTALL - 30))
@@ -162,7 +162,7 @@ def test_parsers():
     assert command_verb("dnf --setopt=x=y -y install foo") == "install"
     assert command_verb("dnf5 --config /kiwi.conf -y install foo") == "install"
     assert command_verb("dnf upgrade --refresh") == "upgrade"
-    files, dirs, config, owner = rpm.parse_files(FILES)
+    files, dirs, config, _owner = rpm.parse_files(FILES)
     assert "/etc/ssh/" in dirs and "/etc/" in dirs
     assert config["/etc/ssh/sshd_config"] == "openssh-server"
     assert "/etc/ghost.conf" not in config  # ghost files are not verified

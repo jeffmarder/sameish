@@ -6,23 +6,23 @@ differences are classified, and what apply does.
 ## Usage
 
 ```sh
-uv run sameish inspect          # human summary; hides machine-specific, generated, sensitive items
-uv run sameish inspect --all    # include hidden categories
-uv run sameish inspect --json   # versioned inventory (schema sameish.inventory/0)
-uv run sameish inspect --no-home  # skip home directory discovery
-uv run sameish ui HOST          # review in your browser (local web UI, like fish_config)
-uv run sameish compare HOST     # this machine vs an SSH host (nothing installed there)
-uv run sameish compare A.json B.json   # two saved inventories; 'local' means this machine
-uv run sameish decide use HOST ITEM...  # plan: make ITEM the same, HOST has the wanted version
-uv run sameish decide different ITEM... # intentional difference (resurfaces if either side changes)
-uv run sameish decide ignore ITEM...    # never show again;  `decide clear ITEM...` undoes
-uv run sameish decisions                # decisions for the machines in the last comparison
-uv run sameish plan HOST                # preview what your decisions would change (read-only)
-uv run sameish apply HOST               # carry them out (asks first; --allow-removals for removals)
+sameish inspect          # human summary; hides machine-specific, generated, sensitive items
+sameish inspect --all    # include hidden categories
+sameish inspect --json   # versioned inventory (schema sameish.inventory/0)
+sameish inspect --no-home  # skip home directory discovery
+sameish ui HOST          # review in your browser (local web UI, like fish_config)
+sameish compare HOST     # this machine vs an SSH host (nothing installed there)
+sameish compare A.json B.json   # two saved inventories; 'local' means this machine
+sameish decide use HOST ITEM...  # plan: make ITEM the same, HOST has the wanted version
+sameish decide different ITEM... # intentional difference (resurfaces if either side changes)
+sameish decide ignore ITEM...    # never show again;  `decide clear ITEM...` undoes
+sameish decisions                # decisions for the machines in the last comparison
+sameish plan HOST                # preview what your decisions would change (read-only)
+sameish apply HOST               # carry them out (asks first; --allow-removals for removals)
 uv run pytest                   # fixture tests (no live system access)
 ```
 
-## What `compare` does today
+## What `compare` does
 
 Compares two inventories (this machine, a saved `inspect --json`, or an SSH host).
 For an SSH host, the stdlib-only package is zipped in memory, streamed over `ssh`
@@ -38,10 +38,9 @@ Your normal OpenSSH config applies; agent forwarding is off.
   shared desktop app ids, shared executables and upstream URLs. There is no mapping
   database. A match where the package's own program is missing is reported as a
   "possible" match, not a full one. Packages that aren't installed on the other
-  machine at all are listed separately. Available-but-not-installed candidates
-  (repository search on the other machine) are not looked up yet.
+  machine at all are looked up in the other machine's repositories (see below).
 
-## What `inspect` does today
+## What `inspect` does
 
 On Arch it runs only `pacman -Qii`, `pacman -Qqm` and `pacman -Ql` and reads
 `/var/log/pacman.log`. On Fedora (conventional, not rpm-ostree) it runs only `rpm -qa`
@@ -143,14 +142,14 @@ Stow-managed side go to the source file in your dotfiles repo (reviewable with
 ## Review sessions and decisions
 
 `compare` turns differences into **items** with stable keys (`package:fd`,
-`home:~/.config/htop`, `service:libvirtd.service`, `stow:helix`). This item model is
-what a future TUI or local web UI will work on; `compare --json` emits it.
+`home:~/.config/htop`, `service:libvirtd.service`, `stow:helix`). The web UI works on
+this item model; `compare --json` emits it.
 
 Decisions are stored per pair of machines in `$XDG_STATE_HOME/sameish` (mode 0700/0600),
 keyed by a hash of each machine's `/etc/machine-id`, so they follow the machines
 regardless of hostname or which side runs the comparison. Each decision records a
 fingerprint of both sides. When anything changes, the item comes back as
-"changed since you decided". `use` decisions are plans only: nothing applies them yet.
+"changed since you decided". `use` decisions take effect when you run plan and apply.
 
 ## The review UI
 
@@ -241,10 +240,10 @@ time:
   a custom `LogFile` in pacman.conf is not followed yet.
 - File provenance uses modification times: an edit made while pacman was running, or a
   daemon rewriting its own state, can be misattributed.
-- Original package file contents are not recovered (Phase 1).
-- Home: no per-app baselines yet (Phase 1), so most `~/.config` content is
-  unclassified. `~/.local`, Flatpak data and GSettings/dconf values are not inspected.
+- Original package file contents are not recovered.
+- Home: there are no per-app baselines, so on a single machine most `~/.config` content
+  is unclassified. `~/.local`, Flatpak data and GSettings/dconf values are not inspected.
 - Not yet inspected: systemd runtime state/presets/masks, hardware/environment facts,
-  software installed outside pacman (`~/.local/bin`, cargo, npm, uv tool, mise).
+  software installed outside the package manager (`~/.local/bin`, cargo, npm, uv tool, mise), Flatpak.
 - Account and group changes (`/etc/passwd`, `/etc/group`) are hidden as machine-specific
   until there is a proper model for them.

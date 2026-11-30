@@ -85,7 +85,7 @@ def _path_table(resources: list[Resource], indent: str = "  ") -> list[str]:
     resources = sorted(resources, key=lambda r: (_label(r), r.id))
     labels = [_label(r) for r in resources]
     width = min(max(len(i) for i in labels), 48)
-    return [f"{indent}{lab:<{width}}  {_describe(r)}".rstrip() for lab, r in zip(labels, resources)]
+    return [f"{indent}{lab:<{width}}  {_describe(r)}".rstrip() for lab, r in zip(labels, resources, strict=True)]
 
 
 def _wrapped(names: list[str], width: int, indent: str = "  ") -> list[str]:
