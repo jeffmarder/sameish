@@ -252,12 +252,15 @@ function renderList() {
   const ordered = [...groups.entries()].sort((a, b) => a[1].rank - b[1].rank);
   for (const [label, { items: group }] of ordered) {
     const all = group.every((i) => S.checked.has(i.key));
+    const [area, ...rest] = S.area === "all" ? label.split(" — ") : [null, label];
     out.push(h("div", { class: "group" },
       h("input", { type: "checkbox", checked: all, "aria-label": `Select all: ${label}`, onclick: (e) => {
         for (const i of group) e.target.checked ? S.checked.add(i.key) : S.checked.delete(i.key);
         renderList();
       } }),
-      label, h("span", { class: "count" }, group.length)));
+      h("span", { class: "glabel", title: label }, area ? h("span", { class: "area" }, area) : null,
+        h("span", {}, rest.join(" — "))),
+      h("span", { class: "count" }, group.length)));
     for (const i of group) {
       const meta = metaLine(i);
       out.push(h("div", {
@@ -266,7 +269,8 @@ function renderList() {
       },
         h("input", { type: "checkbox", checked: S.checked.has(i.key), "aria-label": `Select ${i.title}`,
           onclick: () => { S.checked.has(i.key) ? S.checked.delete(i.key) : S.checked.add(i.key); renderBulk(); renderGroupsOnly(); } }),
-        h("div", { class: "title" + (i.area === "home" ? " mono" : "") }, shortTitle(i.title), meta ? h("span", { class: "meta" }, meta) : null),
+        h("div", { class: "title" + (i.area === "home" ? " mono" : "") }, shortTitle(i.title), stowTags(i),
+          meta ? h("span", { class: "meta" }, meta) : null),
         decisionPill(i)));
     }
   }
@@ -291,6 +295,30 @@ function renderBulk() {
     h("button", { class: "ghost", onclick: () => decide(keys, "clear") }, "Clear"),
     h("button", { class: "ghost", onclick: () => { S.checked.clear(); renderList(); } }, "✕"),
   );
+}
+
+function stowOf(item, side) {
+  const v = item[side];
+  return v && v.stow ? v.stow : null;
+}
+
+function stowTags(item) {
+  if (item.area !== "home") return null;
+  return ["left", "right"].filter((s) => stowOf(item, s)).map((s) =>
+    h("span", { class: `tag ${s}`, title: `Managed by GNU Stow on ${sideName(s)}` }, `Stow on ${sideName(s)}`));
+}
+
+function stowBanners(item) {
+  if (item.area !== "home") return [];
+  return ["left", "right"].filter((s) => stowOf(item, s)).map((s) => {
+    const st = stowOf(item, s);
+    const what = st.source
+      ? [`package `, h("b", {}, st.package), `, source `, h("span", { class: "mono" }, st.source)]
+      : [`${st.files.length} file${st.files.length === 1 ? "" : "s"} here: `, h("span", { class: "mono" }, st.files.join(", "))];
+    return h("div", { class: `banner ${s}` }, h("span", { class: `dot ${s}`, style: "margin-top:5px" }),
+      h("div", {}, h("b", {}, `Managed by Stow on ${sideName(s)}`), " — ", ...what,
+        h("div", {}, `Sameish compares the source's content. Changes on ${sideName(s)} are written to the source file in your dotfiles, never through the link; removing it is left to you.`)));
+  });
 }
 
 function statement(item) {
@@ -361,6 +389,7 @@ function renderDetail(item, detail) {
     h("div", { class: "dhead" }, h("h2", { class: item.area === "home" ? "mono" : "" }, item.title),
       h("div", { class: "key mono" }, item.key)),
     h("p", { class: "statement" }, statement(item)),
+    ...stowBanners(item),
     h("div", { class: "actions" },
       h("button", { class: "use-left" + (on("use", "left") ? " on" : ""), onclick: () => decide([item.key], "use", "left") },
         h("span", { class: "dot left" }), " ", labels.left),

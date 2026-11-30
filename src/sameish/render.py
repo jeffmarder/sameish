@@ -176,7 +176,8 @@ def render(inv: Inventory, show_all: bool = False, width: int | None = None) -> 
                                       initial_indent="  ", subsequent_indent="      "))
         section(f"Home config you manage with Stow ({len(managed)} links)", body)
 
-    mine = [r for r in home if r.classification in (C.SELECTED, C.CANDIDATE) and r.kind != "managed-link"]
+    mine = [r for r in home if r.classification in (C.SELECTED, C.CANDIDATE) and r.kind != "managed-link"
+            and r.status != "stow-managed"]
     section(f"Home config you changed or added ({len(mine)})", _path_table(mine))
 
     unclassified = [r for r in home if r.classification == C.UNCLASSIFIED]

@@ -241,3 +241,49 @@ def test_stow_commands_and_unsafe_names():
             _command(Op("", "right", "stow-link", "", params={"dir": "~/.dotfiles", "package": bad}), M())
         with pytest.raises(ApplyError):
             _command(Op("", "right", "package-install", "", params={"family": "arch", "names": [bad]}), M())
+
+
+def _stow_krunner(world):
+    lhome, rhome = world["left"][1], world["right"][1]
+    src = lhome / ".dotfiles" / "krunner" / ".config"
+    src.mkdir(parents=True)
+    (src / "krunnerrc").write_text("[General]\nFreeFloating=true\n")
+    (lhome / ".config" / "krunnerrc").symlink_to("../.dotfiles/krunner/.config/krunnerrc")
+    (rhome / ".config" / "krunnerrc").write_text("[General]\nFreeFloating=false\n")
+    return lhome / ".config" / "krunnerrc", src / "krunnerrc", rhome / ".config" / "krunnerrc"
+
+
+def test_stow_managed_setting_compares_and_copies_out(world):
+    link, source, plain = _stow_krunner(world)
+    cmp, items, *_ = session(world)
+    item = next(i for i in items if i.key == "home:~/.config/krunnerrc")
+    assert item.state == "differs"  # not "only on the desktop"
+    assert item.left["stow"]["package"] == "krunner" and "stow" not in item.right
+    decide(world, "home:~/.config/krunnerrc", "use", "left")
+    plan, machines = plan_for(world)
+    outcomes = apply_plan(plan, machines, echo=lambda s: None)
+    assert all(o.ok for o in outcomes)
+    assert plain.read_text() == "[General]\nFreeFloating=true\n"
+
+
+def test_writes_to_stow_managed_side_go_to_the_source(world):
+    link, source, plain = _stow_krunner(world)
+    decide(world, "home:~/.config/krunnerrc", "use", "right")
+    plan, machines = plan_for(world)
+    (op,) = [o for o in plan.ops if o.item == "home:~/.config/krunnerrc"]
+    assert op.params["id"] == "~/.dotfiles/krunner/.config/krunnerrc" and "Stow source" in op.summary
+    outcomes = apply_plan(plan, machines, echo=lambda s: None)
+    assert all(o.ok for o in outcomes), outcomes[0].message
+    assert link.is_symlink()  # the link itself is untouched
+    assert source.read_text() == "[General]\nFreeFloating=false\n"
+
+
+def test_stow_managed_file_is_never_deleted(world):
+    link, source, plain = _stow_krunner(world)
+    plain.unlink()
+    decide(world, "home:~/.config/krunnerrc", "use", "right")  # wanted state: absent
+    plan, machines = plan_for(world)
+    (op,) = [o for o in plan.ops if o.item == "home:~/.config/krunnerrc"]
+    assert op.status == "unsupported" and "Stow" in op.reason
+    apply_plan(plan, machines, allow_removals=True, echo=lambda s: None)
+    assert link.is_symlink() and source.exists()

@@ -64,7 +64,8 @@ def fake_home(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def by_id(scan):
-    return {r.id: r for r in scan.resources}
+    resources = scan.resources if hasattr(scan, "resources") else scan
+    return {r.id: r for r in resources}
 
 
 def test_stow_package_detection(tmp_path):
@@ -87,11 +88,19 @@ def test_skel_comparison(fake_home):
 
 def test_stow_links_and_directory(fake_home):
     root, home = fake_home
-    rs = by_id(scan_home(home, root))
-    assert rs["~/.config/kitty/kitty.conf"].kind == "managed-link"
-    assert rs["~/.config/kitty/kitty.conf"].attrs["package"] == "kitty"
-    assert rs["~/.config/helix"].kind == "managed-link"
-    assert "~/.config/kitty" not in rs  # only managed content inside
+    scan = scan_home(home, root)
+    rs = by_id(r for r in scan.resources if r.kind != "managed-link")
+    links = {r.id: r for r in scan.resources if r.kind == "managed-link"}
+    assert links["~/.config/kitty/kitty.conf"].attrs["package"] == "kitty"
+    assert "~/.config/helix" in links
+    # Stow-managed settings are still settings, fingerprinted by their source content.
+    kitty = rs["~/.config/kitty"]
+    assert kitty.status == "stow-managed"
+    assert kitty.attrs["managed_files"] == {"kitty.conf": "~/.dotfiles/kitty/.config/kitty/kitty.conf"}
+    assert kitty.attrs["contents"]["kitty.conf"].startswith("sha256:")
+    helix = rs["~/.config/helix"]  # folded directory link
+    assert helix.kind == "config-dir" and helix.attrs["managed"]["package"] == "helix"
+    assert set(helix.attrs["contents"]) == {"config.toml"}
     stow = rs["~/.dotfiles"]
     assert stow.status == "stow-dir"
     assert stow.attrs["linked_packages"] == ["helix", "kitty"]
@@ -149,3 +158,26 @@ def test_home_scanned_on_unsupported_os(fake_home):
     inv = inspect(FixtureRunner({}, tools=set()), root=root, machine="x86_64", home=home)
     assert any(r.scope == "user" for r in inv.resources)
     assert any("Arch and Fedora only" in w for w in inv.warnings)
+
+
+def test_stow_file_link_compares_with_plain_copy(fake_home):
+    root, home = fake_home
+    dots = home / ".dotfiles" / "krunner" / ".config"
+    dots.mkdir(parents=True)
+    (dots / "krunnerrc").write_text("[General]\nFreeFloating=true\n")
+    (home / ".config" / "krunnerrc").symlink_to("../.dotfiles/krunner/.config/krunnerrc")
+    scan = scan_home(home, root)
+    (r,) = [x for x in scan.resources if x.id == "~/.config/krunnerrc" and x.kind == "config-file"]
+    assert r.status == "stow-managed" and r.attrs["managed"]["source"] == "~/.dotfiles/krunner/.config/krunnerrc"
+    import hashlib
+    assert r.attrs["fingerprint"] == "sha256:" + hashlib.sha256(b"[General]\nFreeFloating=true\n").hexdigest()
+
+
+def test_links_outside_home_or_through_symlinks_are_not_followed(fake_home, tmp_path):
+    root, home = fake_home
+    outside = tmp_path / "elsewhere" / "pkg" / ".config"
+    outside.mkdir(parents=True)
+    (outside / "x.conf").write_text("secret")
+    (home / ".config" / "x.conf").symlink_to(outside / "x.conf")
+    from sameish.homescan import stow_target
+    assert stow_target(home, home / ".config" / "x.conf") is None

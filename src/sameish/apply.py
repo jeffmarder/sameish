@@ -189,8 +189,9 @@ def _apply_file(op: Op, plan: Plan, machines, side, echo, outcomes) -> bool:
              "expect": op.params.get("expect")}
     if op.kind == "file-write":
         src = op.params["source"]
-        raw = machines[src].read_raw([ident]).get(ident, {})
-        f = raw.get("files", {}).get(rel)
+        sid, srel = op.params.get("source_id", ident), op.params.get("source_rel", rel)
+        raw = machines[src].read_raw([sid]).get(sid, {})
+        f = raw.get("files", {}).get(srel)
         if raw.get("kind") == "error" or not f or "b64" not in f:
             outcomes.append(Outcome(op, False, raw.get("error") or f"{path}: could not read it on the source"))
             echo(f"✗ {op.summary}: could not read the source")
@@ -230,8 +231,11 @@ def _apply_keys(op: Op, plan: Plan, machines, dest, echo, outcomes) -> bool:
             return False
         values[key] = real[src].get(key)
     patched = set_keys(text[dest], values)
+    # A Stow-managed file is written at its source, never through the link.
+    real = (raws[dest] or {}).get("path")
+    wid, wrel = (real, "") if real and real != (f"{ident}/{rel}" if rel else ident) else (ident, rel)
     res = machines[dest].write_files([{
-        "id": ident, "rel": rel, "action": "write", "expect": raws[dest]["fp"] if raws[dest] else None,
+        "id": wid, "rel": wrel, "action": "write", "expect": raws[dest]["fp"] if raws[dest] else None,
         "data": base64.b64encode(patched.encode()).decode(), "mode": (raws[dest] or raws[src]).get("mode"),
     }])[0]
     if res.get("ok"):

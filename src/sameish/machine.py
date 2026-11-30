@@ -80,46 +80,20 @@ def _no_symlink_parents(home: Path, path: Path) -> bool:
 
 
 def read_raw(ids: list[str], home: Path) -> dict[str, Any]:
+    """Unredacted content for copying, following only verified Stow links. Each file records
+    where it really lives ("path"), which is where a write to it must go."""
+    from .content import walk_setting
+
     out: dict[str, Any] = {}
     total = 0
     for ident in ids:
         try:
-            path = home / ident[2:] if ident.startswith("~/") else None
-            if path is None:
-                raise ContentError(f"not a home setting id: {ident!r}")
-            try:
-                st = os.lstat(path)
-            except FileNotFoundError:
-                _allowed(ident, False)
-                out[ident] = {"kind": "missing", "files": {}}
-                continue
-            is_dir = stat.S_ISDIR(st.st_mode)
-            _allowed(ident, is_dir)
-            if stat.S_ISLNK(st.st_mode):
-                out[ident] = {"kind": "symlink", "target": os.readlink(path), "files": {}}
-                continue
             files: dict[str, Any] = {}
-            walk = [(path, "")] if not is_dir else []
-            if is_dir:
-                stack = [path]
-                while stack:
-                    cur = stack.pop()
-                    entries = list(os.scandir(cur))
-                    if any(e.name in PROFILE_MARKERS for e in entries):
-                        raise ContentError(f"{ident}: contains an app profile; not read")
-                    for e in entries:
-                        p = Path(e.path)
-                        rel = p.relative_to(path).as_posix()
-                        est = e.stat(follow_symlinks=False)
-                        if _excluded(f"{ident}/{rel}", stat.S_ISDIR(est.st_mode)):
-                            continue
-                        if stat.S_ISDIR(est.st_mode):
-                            if e.name not in SKIP_DIR_NAMES and est.st_dev == st.st_dev:
-                                stack.append(p)
-                        elif stat.S_ISREG(est.st_mode):
-                            walk.append((p, rel))
-            for p, rel in sorted(walk, key=lambda x: x[1]):
-                pst = os.lstat(p)
+            is_dir = False
+            for rel, p, pst, source in walk_setting(ident, home, max_files=10_000):
+                if p is None:
+                    raise ContentError(f"{ident}: too many files")
+                is_dir = is_dir or rel != ""
                 if not stat.S_ISREG(pst.st_mode) or pst.st_size > RAW_FILE_LIMIT:
                     files[rel] = {"skipped": "not a regular file or too large"}
                     continue
@@ -128,8 +102,14 @@ def read_raw(ids: list[str], home: Path) -> dict[str, Any]:
                     raise ContentError(f"{ident}: more than {RAW_TOTAL_LIMIT} bytes")
                 data = p.read_bytes()
                 files[rel] = {"b64": base64.b64encode(data).decode(), "mode": stat.S_IMODE(pst.st_mode),
-                              "fp": fingerprint_bytes(data)}
+                              "fp": fingerprint_bytes(data), "path": source or (f"{ident}/{rel}" if rel else ident)}
             out[ident] = {"kind": "dir" if is_dir else "file", "files": files}
+        except FileNotFoundError:
+            try:
+                _allowed(ident, False)
+                out[ident] = {"kind": "missing", "files": {}}
+            except ContentError as exc:
+                out[ident] = {"kind": "error", "error": str(exc), "files": {}}
         except (ContentError, OSError) as exc:
             out[ident] = {"kind": "error", "error": str(exc), "files": {}}
     return out

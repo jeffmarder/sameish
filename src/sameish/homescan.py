@@ -143,6 +143,7 @@ class _DirSummary:
     managed: list[tuple[Path, str]] = field(default_factory=list)  # (link path, target)
     digests: dict[str, str] = field(default_factory=dict)  # relative path -> fingerprint
     digests_partial: bool = False
+    managed_files: dict[str, str] = field(default_factory=dict)  # relative path -> Stow source (~/...)
 
 
 class _Ctx:
@@ -186,6 +187,28 @@ def stow_package(home: Path, link: Path, target: str) -> tuple[str, str] | None:
     return pkg_dir.parent.as_posix(), pkg_dir.name
 
 
+def stow_target(home: Path, link: Path) -> tuple[Path, str, str] | None:
+    """(real target, stow dir, package) for a Stow link whose target is a real file or directory
+    inside home, reached without any further symlinks. Anything else is not followed."""
+    try:
+        target = os.readlink(link)
+    except OSError:
+        return None
+    found = stow_package(home, link, target)
+    if not found:
+        return None
+    resolved = Path(os.path.normpath(link.parent / target))
+    cur = home
+    try:
+        for part in resolved.relative_to(home).parts:
+            cur = cur / part
+            if stat.S_ISLNK(os.lstat(cur).st_mode):
+                return None
+    except (OSError, ValueError):
+        return None
+    return resolved, found[0], found[1]
+
+
 def fingerprint_file(path: Path, st: os.stat_result) -> str:
     """Content fingerprint for comparison: sha256, a link target, or size for large files."""
     if stat.S_ISLNK(st.st_mode):
@@ -209,6 +232,31 @@ def _fingerprint(ctx: _Ctx, top: Path, path: Path, st: os.stat_result, s: _DirSu
         s.digests[path.relative_to(top).as_posix()] = fingerprint_file(path, st)
     except OSError:
         s.digests_partial = True
+
+
+def _fingerprint_managed(ctx: _Ctx, top: Path, link: Path, s: _DirSummary) -> None:
+    """Fingerprint a Stow-managed file (or folded directory) by its source content."""
+    found = stow_target(ctx.home, link)
+    if not found:
+        return
+    target = found[0]
+    rel = link.relative_to(top).as_posix()
+    try:
+        tst = os.lstat(target)
+    except OSError:
+        s.digests_partial = True
+        return
+    if stat.S_ISREG(tst.st_mode):
+        s.files += 1
+        s.digests[rel] = fingerprint_file(target, tst)
+        s.managed_files[rel] = ctx.tilde(target)
+    elif stat.S_ISDIR(tst.st_mode):
+        sub = _summarise(ctx, target)
+        s.files += sub.files
+        s.digests_partial = s.digests_partial or sub.digests_partial
+        for r, fp in sub.digests.items():
+            s.digests[f"{rel}/{r}"] = fp
+            s.managed_files[f"{rel}/{r}"] = ctx.tilde(target / r)
 
 
 def _summarise(ctx: _Ctx, top: Path) -> _DirSummary:
@@ -241,6 +289,7 @@ def _summarise(ctx: _Ctx, top: Path) -> _DirSummary:
                     target = ""
                 if stow_package(ctx.home, Path(entry.path), target):
                     s.managed.append((Path(entry.path), target))
+                    _fingerprint_managed(ctx, top, Path(entry.path), s)
                     continue
             s.newest = st.st_mtime if s.newest is None else max(s.newest, st.st_mtime)
             if stat.S_ISDIR(st.st_mode):
@@ -360,7 +409,8 @@ def _check_stow_copies(scan: HomeScan, ctx: _Ctx) -> None:
         for pkg in _stow_packages(ctx, stow_ident):
             pkg_dir = _untilde(ctx, stow_ident) / pkg
             for r in scan.resources:
-                if r.kind != "config-file" or r.classification not in (C.SELECTED, C.CANDIDATE, C.UNCLASSIFIED):
+                if (r.kind != "config-file" or r.status == "stow-managed"
+                        or r.classification not in (C.SELECTED, C.CANDIDATE, C.UNCLASSIFIED)):
                     continue
                 copy = pkg_dir / r.id.removeprefix("~/")
                 if not copy.is_file() or copy.is_symlink():
@@ -403,6 +453,9 @@ def _visit_link(scan, ctx, path, ident, st, rule, counts) -> None:
     if managed:
         counts["managed_links"] += 1
         scan.resources.append(managed)
+        found = stow_target(ctx.home, path)
+        if found:
+            _comparable_managed(scan, ctx, ident, found)
         return
     classification = rule.classification if rule else C.UNCLASSIFIED
     evidence = [f"rule: {rule.reason}"] if rule else ["symlink (target not followed)"]
@@ -410,6 +463,26 @@ def _visit_link(scan, ctx, path, ident, st, rule, counts) -> None:
         counts["unclassified"] += 1
     scan.resources.append(_res("symlink", ident, classification, "symlink", evidence,
                                target=target, modified=mtime_iso(st.st_mtime)))
+
+
+def _comparable_managed(scan, ctx, ident: str, found: tuple[Path, str, str]) -> None:
+    """A Stow-managed setting, fingerprinted by its source so it compares with plain copies."""
+    target, stow_dir, pkg = found
+    info = {"stow_dir": ctx.tilde(Path(stow_dir)), "package": pkg, "source": ctx.tilde(target)}
+    evidence = [f"managed by Stow (package '{pkg}'); compared by its source {info['source']}"]
+    try:
+        tst = os.lstat(target)
+    except OSError:
+        return
+    if stat.S_ISREG(tst.st_mode):
+        scan.resources.append(_res("config-file", ident, C.SELECTED, "stow-managed", evidence,
+                                   managed=info, size=tst.st_size, fingerprint=fingerprint_file(target, tst)))
+    elif stat.S_ISDIR(tst.st_mode):
+        sub = _summarise(ctx, target)
+        scan.resources.append(_res("config-dir", ident, C.SELECTED, "stow-managed", evidence, managed=info,
+                                   files=sub.files, partial=sub.partial, contents=dict(sorted(sub.digests.items())),
+                                   contents_partial=sub.digests_partial,
+                                   managed_files={r: f"{info['source']}/{r}" for r in sub.digests}))
 
 
 def _visit_dir(scan, ctx, path, ident, in_config, counts) -> None:
@@ -422,17 +495,25 @@ def _visit_dir(scan, ctx, path, ident, in_config, counts) -> None:
         scan.resources.append(_res("config-dir", ident, C.SENSITIVE, "app-profile",
                                    ["browser/Electron profile (cookies, tokens, caches); not inspected"]))
         return
-    if s.files == 0 and s.managed and not s.partial:
-        return  # everything here is managed; nothing left to classify
-    counts["unclassified"] += 1
+    all_managed = bool(s.managed_files) and set(s.digests) == set(s.managed_files) and not s.partial
     evidence = ["settings present; no baseline yet to separate your changes from app defaults"]
-    if s.managed:
-        evidence.append(f"{len(s.managed)} managed link(s) listed separately")
-    scan.resources.append(_res("config-dir", ident, C.UNCLASSIFIED, "present", evidence,
+    if all_managed:
+        evidence = ["every file here is managed by Stow"]
+    elif s.managed:
+        evidence.append(f"{len(s.managed)} file(s) managed by Stow, compared by their source")
+    else:
+        counts["unclassified"] += 1
+    if s.managed and not all_managed:
+        counts["unclassified"] += 1
+    attrs = {}
+    if s.managed_files:
+        attrs["managed_files"] = dict(sorted(s.managed_files.items()))
+    scan.resources.append(_res("config-dir", ident, C.SELECTED if all_managed else C.UNCLASSIFIED,
+                               "stow-managed" if all_managed else "present", evidence,
                                files=s.files, partial=s.partial,
                                modified=mtime_iso(s.newest) if s.newest else None,
                                contents=dict(sorted(s.digests.items())),
-                               contents_partial=s.digests_partial))
+                               contents_partial=s.digests_partial, **attrs))
 
 
 def _visit_file(scan, ctx, path, ident, st, in_config, counts) -> None:

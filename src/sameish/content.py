@@ -85,55 +85,98 @@ def _read_file(path: Path, st: os.stat_result) -> dict[str, Any]:
             "size": st.st_size, "truncated": truncated}
 
 
-def read_setting(ident: str, home: Path) -> dict[str, Any]:
-    """Read a home setting (file, symlink or directory) for drill-down. Never follows symlinks."""
-    path = home / ident[2:] if ident.startswith("~/") else Path("/nonexistent")
-    try:
-        st = os.lstat(path)
-    except OSError:
-        _allowed(ident, False)
-        return {"id": ident, "exists": False, "files": {}}
-    is_dir = stat.S_ISDIR(st.st_mode)
-    _allowed(ident, is_dir)
-    if not is_dir:
-        return {"id": ident, "exists": True, "files": {"": _read_file(path, st)}}
+def _tilde(home: Path, p: Path) -> str:
+    return "~/" + p.relative_to(home).as_posix()
 
-    files: dict[str, Any] = {}
-    partial = False
-    stack = [path]
+
+def follow_stow(home: Path, p: Path, st: os.stat_result) -> tuple[Path, os.stat_result, str | None]:
+    """Follow p if it is a verified Stow link (target is a real path inside home); else return p.
+    The third value is the Stow source (~/...) when followed."""
+    from .homescan import stow_target
+
+    if not stat.S_ISLNK(st.st_mode):
+        return p, st, None
+    found = stow_target(home, p)
+    if not found:
+        return p, st, None
+    target = found[0]
+    if _excluded_any(_tilde(home, target)):
+        return p, st, None
+    return target, os.lstat(target), _tilde(home, target)
+
+
+def _excluded_any(ident: str) -> bool:
+    for as_dir in (True, False):
+        rule = classify(ident, as_dir, HOME_RULES)
+        if rule is not None and rule.classification in (C.SENSITIVE, C.GENERATED, C.MACHINE):
+            return True
+    return False
+
+
+def walk_setting(ident: str, home: Path, max_files: int = MAX_FILES):
+    """Yield (rel, path, stat, stow_source) for a setting's files, following only verified Stow
+    links and skipping excluded paths. Raises ContentError for refused settings."""
+    path = home / ident[2:] if ident.startswith("~/") else Path("/nonexistent")
+    st = os.lstat(path)
+    real, rst, source = follow_stow(home, path, st)
+    _allowed(ident, stat.S_ISDIR(rst.st_mode))
+    if not stat.S_ISDIR(rst.st_mode):
+        yield "", real, rst, source
+        return
+    stack = [(real, "", source)]
+    count = 0
     while stack:
-        current = stack.pop()
-        try:
-            entries = sorted(os.scandir(current), key=lambda e: e.name)
-        except OSError:
-            partial = True
-            continue
+        cur, prefix, src = stack.pop()
+        entries = sorted(os.scandir(cur), key=lambda e: e.name)
         if any(e.name in PROFILE_MARKERS for e in entries):
             raise ContentError(f"{ident}: contains an app profile (cookies/tokens); not read")
         for e in entries:
             p = Path(e.path)
-            rel = p.relative_to(path).as_posix()
-            sub = f"{ident}/{rel}"
+            rel = f"{prefix}{e.name}"
+            est = e.stat(follow_symlinks=False)
+            p2, est2, src2 = follow_stow(home, p, est)
+            src2 = src2 or (f"{src}/{e.name}" if src else None)
+            if _excluded_any(f"{ident}/{rel}"):
+                continue
+            if stat.S_ISDIR(est2.st_mode):
+                if e.name not in SKIP_DIR_NAMES and est2.st_dev == rst.st_dev:
+                    stack.append((p2, rel + "/", src2))
+                continue
+            count += 1
+            if count > max_files:
+                yield rel, None, None, None  # signals "partial"
+                return
+            yield rel, p2, est2, src2
+
+
+def read_setting(ident: str, home: Path) -> dict[str, Any]:
+    """Read a home setting (file, Stow link or directory) for drill-down, redacted."""
+    try:
+        files: dict[str, Any] = {}
+        partial = False
+        managed = None
+        for rel, p, st, source in walk_setting(ident, home):
+            if p is None:
+                partial = True
+                break
             try:
-                est = e.stat(follow_symlinks=False)
+                files[rel] = _read_file(p, st)
             except OSError:
                 partial = True
                 continue
-            rule = classify(sub, stat.S_ISDIR(est.st_mode), HOME_RULES)
-            if rule is not None and rule.classification in (C.SENSITIVE, C.GENERATED, C.MACHINE):
-                continue
-            if stat.S_ISDIR(est.st_mode):
-                if e.name not in SKIP_DIR_NAMES and est.st_dev == st.st_dev:
-                    stack.append(p)
-                continue
-            if len(files) >= MAX_FILES:
-                partial = True
-                continue
-            try:
-                files[rel] = _read_file(p, est)
-            except OSError:
-                partial = True
-    return {"id": ident, "exists": True, "files": dict(sorted(files.items())), "partial": partial}
+            if source:
+                files[rel]["stow_source"] = source
+                if rel == "":
+                    managed = source
+    except FileNotFoundError:
+        _allowed(ident, False)
+        return {"id": ident, "exists": False, "files": {}}
+    except PermissionError:
+        return {"id": ident, "exists": True, "files": {}, "partial": True}
+    out = {"id": ident, "exists": True, "files": dict(sorted(files.items())), "partial": partial}
+    if managed:
+        out["stow_source"] = managed
+    return out
 
 
 # --- comparison ------------------------------------------------------------------------

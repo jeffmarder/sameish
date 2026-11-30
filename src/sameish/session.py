@@ -58,11 +58,15 @@ def build_items(cmp: Comparison) -> list[Item]:
     def by_machine(left_value: Any, right_value: Any) -> str:
         return _fp({mk["left"]: left_value, mk["right"]: right_value})
 
+    def stow(ident: str, side: int) -> dict[str, Any]:
+        info = cmp.home_stow.get(ident, (None, None))[side]
+        return {"stow": info} if info else {}
+
     for d in cmp.differing:
         lf, rf = cmp.home_fps.get(d.id, (None, None))
         items.append(Item(
             key=f"home:{d.id}", area="home", title=d.id, state="differs",
-            left={"present": True, "fp": lf}, right={"present": True, "fp": rf},
+            left={"present": True, "fp": lf, **stow(d.id, 0)}, right={"present": True, "fp": rf, **stow(d.id, 1)},
             detail={"changed": d.changed, "only_left": d.only_left, "only_right": d.only_right,
                     "partial": d.partial},
             fingerprint=by_machine(lf, rf),
@@ -71,8 +75,8 @@ def build_items(cmp: Comparison) -> list[Item]:
         lf, rf = cmp.home_fps.get(ident, (None, None))
         items.append(Item(
             key=f"home:{ident}", area="home", title=ident, state=f"only-{side}",
-            left={"present": True, "fp": lf} if side == "left" else None,
-            right={"present": True, "fp": rf} if side == "right" else None,
+            left={"present": True, "fp": lf, **stow(ident, 0)} if side == "left" else None,
+            right={"present": True, "fp": rf, **stow(ident, 1)} if side == "right" else None,
             fingerprint=by_machine(lf, rf),
         ))
 

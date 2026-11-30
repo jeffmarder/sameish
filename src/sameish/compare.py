@@ -128,6 +128,7 @@ class Comparison:
     home_same: int = 0
     home_same_partial: int = 0  # no differences in the part that could be compared
     home_fps: dict[str, tuple[str | None, str | None]] = field(default_factory=dict)  # id -> (left, right)
+    home_stow: dict[str, tuple[dict | None, dict | None]] = field(default_factory=dict)  # Stow info per side
     stow_only_left: list[str] = field(default_factory=list)
     stow_only_right: list[str] = field(default_factory=list)
     services_only_left: list[str] = field(default_factory=list)
@@ -273,6 +274,20 @@ def compare(left: dict[str, Any], right: dict[str, Any]) -> Comparison:
     return cmp
 
 
+def stow_info(r: dict[str, Any] | None) -> dict[str, Any] | None:
+    """How a home setting is managed by Stow on one machine, if at all."""
+    if r is None:
+        return None
+    attrs = r.get("attrs", {})
+    if isinstance(attrs.get("managed"), dict):
+        m = attrs["managed"]
+        return {"package": m.get("package"), "source": m.get("source"), "all": True}
+    files = attrs.get("managed_files")
+    if isinstance(files, dict) and files:
+        return {"files": sorted(files), "all": r.get("status") == "stow-managed"}
+    return None
+
+
 def content_fp(r: dict[str, Any] | None) -> str | None:
     """Stable fingerprint of one side's content for a home setting."""
     if r is None:
@@ -285,6 +300,7 @@ def _compare_home(cmp: Comparison, left: dict[str, Any], right: dict[str, Any]) 
     hl, hr = _home(left), _home(right)
     for ident in sorted(set(hl) | set(hr)):
         cmp.home_fps[ident] = (content_fp(hl.get(ident)), content_fp(hr.get(ident)))
+        cmp.home_stow[ident] = (stow_info(hl.get(ident)), stow_info(hr.get(ident)))
         if ident not in hr:
             cmp.home_only_left.append(ident)
         elif ident not in hl:

@@ -57,7 +57,9 @@ def other(side: str) -> str:
 
 
 def _user_resources(inv: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {r["id"]: r for r in inv["resources"] if r.get("scope") == "user"}
+    # Settings only: a Stow link also has a "managed-link" record under the same id.
+    return {r["id"]: r for r in inv["resources"]
+            if r.get("scope") == "user" and r["kind"] in ("config-file", "config-dir", "symlink")}
 
 
 def _packages(inv: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -190,13 +192,28 @@ def _plan_home(plan: Plan, item: Item, src: str, inv) -> None:
         plan.ops.append(Op(item.key, dest, "file-write", f"copy {ident}", status="unsupported",
                            reason="content could not be fingerprinted completely (too many files or a symlink)"))
         return
+    d_attrs = (d_res or {}).get("attrs", {})
+    d_managed = d_attrs.get("managed") if isinstance(d_attrs.get("managed"), dict) else None
+    d_managed_files = d_attrs.get("managed_files") or {}
+
+    def target(rel: str) -> tuple[str, str, str]:
+        """Where a write for rel must go on dest: the Stow source if Stow manages it there."""
+        if rel in d_managed_files:
+            return d_managed_files[rel], "", f" (Stow source of {_join(ident, rel)})"
+        if d_managed:
+            return d_managed["source"], rel, f" (Stow source of {_join(ident, rel)})"
+        return ident, rel, ""
+
     if s_res is None:
         # The wanted state is "absent": remove it on the other machine.
         for rel, fp in sorted(d_files.items()):
             if fp.startswith("link:"):
                 continue
-            plan.ops.append(Op(item.key, dest, "file-delete", f"delete {_join(ident, rel)}", destructive=True,
-                               params={"id": ident, "rel": rel, "expect": fp}))
+            op = Op(item.key, dest, "file-delete", f"delete {_join(ident, rel)}", destructive=True,
+                    params={"id": ident, "rel": rel, "expect": fp})
+            if rel in d_managed_files or d_managed:
+                op.status, op.reason = "unsupported", "managed by Stow there; remove it from your dotfiles repo by hand"
+            plan.ops.append(op)
         return
     for rel, fp in sorted(s_files.items()):
         if fp.startswith("link:"):
@@ -205,14 +222,19 @@ def _plan_home(plan: Plan, item: Item, src: str, inv) -> None:
             continue
         if d_files.get(rel) == fp:
             continue
+        tid, trel, note = target(rel)
         plan.ops.append(Op(item.key, dest, "file-write",
-                           f"{'update' if rel in d_files else 'create'} {_join(ident, rel)}",
-                           params={"id": ident, "rel": rel, "expect": d_files.get(rel), "source": src,
-                                   "source_fp": fp}))
+                           f"{'update' if rel in d_files else 'create'} {_join(tid, trel)}{note}",
+                           params={"id": tid, "rel": trel, "expect": d_files.get(rel), "source": src,
+                                   "source_id": ident, "source_rel": rel, "source_fp": fp,
+                                   "stow": bool(note)}))
     for rel, fp in sorted(d_files.items()):
         if rel not in s_files and not fp.startswith("link:"):
-            plan.ops.append(Op(item.key, dest, "file-delete", f"delete {_join(ident, rel)}", destructive=True,
-                               params={"id": ident, "rel": rel, "expect": fp}))
+            op = Op(item.key, dest, "file-delete", f"delete {_join(ident, rel)}", destructive=True,
+                    params={"id": ident, "rel": rel, "expect": fp})
+            if rel in d_managed_files or d_managed:
+                op.status, op.reason = "unsupported", "managed by Stow there; remove it from your dotfiles repo by hand"
+            plan.ops.append(op)
 
 
 def _join(ident: str, rel: str) -> str:
