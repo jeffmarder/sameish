@@ -3,7 +3,7 @@
 Discover what makes a Linux machine yours, and keep several machines same-ish.
 See [DESIGN.md](DESIGN.md) for the full design.
 
-Status: Phase 0, read-only Arch discovery. Nothing here writes to the system.
+Status: read-only discovery and comparison for Arch and Fedora. Nothing here writes to the system.
 
 ## Usage
 
@@ -28,12 +28,20 @@ Your normal OpenSSH config applies; agent forwarding is off.
   are counted, not listed; app defaults cancel out when both machines run the same
   app. Settings that exist on only one machine are listed. Values are never shown.
 - **Stow packages** linked on one machine only, and **services** enabled on one only.
-- **Packages** only within the same distribution for now (Arch/Fedora matching is next).
+- **Packages**: each package chosen on one machine is matched against *everything*
+  installed on the other (so a dependency counts as present), using the same name,
+  shared desktop app ids, shared executables and upstream URLs. There is no mapping
+  database. A match where the package's own program is missing is reported as a
+  "possible" match, not a full one. Packages that aren't installed on the other
+  machine at all are listed separately. Available-but-not-installed candidates
+  (repository search on the other machine) are not looked up yet.
 
 ## What `inspect` does today
 
-Runs only `pacman -Qii`, `pacman -Qqm` and `pacman -Qlq` (with `LC_ALL=C`), reads
-`/var/log/pacman.log`, and reads `/etc` metadata. It never reads file contents, follows symlinks, crosses
+On Arch it runs only `pacman -Qii`, `pacman -Qqm` and `pacman -Ql` and reads
+`/var/log/pacman.log`. On Fedora (conventional, not rpm-ostree) it runs only `rpm -qa`
+queries, `rpm -Va --configfiles` and `dnf history list/info --json`, and reads dnf5's
+`packages.toml`. All commands run with `LC_ALL=C`. It also reads `/etc` metadata. It never reads file contents, follows symlinks, crosses
 filesystem/btrfs subvolume boundaries, or enters `.snapshots`/`.git`/Timeshift
 directories.
 
@@ -42,8 +50,15 @@ directories.
   packages dropped from repos). Packages the installer chose are collapsed; `--all`
   lists them grouped by installer step, so archinstall "additional packages" stay
   visible as their own group.
-- **Provenance from pacman.log**: installer runs are recognised by targeting another
-  root (`-r /mnt`). File modification times are matched to pacman command windows:
+- **Fedora equivalents**: install reasons from dnf5 (`User`, `External User`); packages
+  from third-party repositories (from dnf history) play the role of foreign packages;
+  config changes from `rpm -V`, keeping content changes, permission-only changes,
+  unreadable files and truly missing files apart.
+- **Provenance from package history**: on Arch, installer runs are recognised by
+  targeting another root (`-r /mnt`). On Fedora, leading image-build or installer
+  transactions in dnf history play that role, and only install-type commands count
+  as requests (`dnf upgrade` also marks new kernels as "User"). Anaconda's log times
+  mark when installation finished. File modification times are matched to pacman command windows:
   files last written during installation or by package hooks/scriptlets are hidden.
 - **Config changed from package defaults**: package backup files whose checksum
   differs from the package database.
@@ -69,7 +84,8 @@ directories.
 
 ## Known limitations
 
-- Arch only. Other distributions report "unsupported" and inventory nothing.
+- Arch and conventional Fedora only. Other distributions (and rpm-ostree systems) get
+  home discovery only.
 - Runs unprivileged: root-only files are reported as unknown.
 - Owned `/etc` files outside package backup lists are not checked (`pacman -Qkk` is not run).
 - Provenance needs an intact `/var/log/pacman.log` that begins with the installation;

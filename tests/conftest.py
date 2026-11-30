@@ -15,7 +15,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 QII = ("pacman", "-Qii")
 QQM = ("pacman", "-Qqm")
-QLQ = ("pacman", "-Qlq")
+QLQ = ("pacman", "-Ql")
 
 
 def touch(path: Path, iso: str) -> None:
@@ -38,7 +38,7 @@ def pacman_results() -> dict[tuple[str, ...], CommandResult]:
     return {
         QII: ok(QII, (FIXTURES / "pacman_Qii.txt").read_text()),
         QQM: ok(QQM, "libfoo-git\nyay-bin\n"),
-        QLQ: ok(QLQ, (FIXTURES / "pacman_Qlq.txt").read_text()),
+        QLQ: ok(QLQ, (FIXTURES / "pacman_Ql.txt").read_text()),
     }
 
 
@@ -49,7 +49,7 @@ def runner(pacman_results) -> FixtureRunner:
 
 @pytest.fixture
 def arch_root(tmp_path: Path) -> Path:
-    """A small fake root filesystem matching pacman_Qlq.txt ownership."""
+    """A small fake root filesystem matching pacman_Ql.txt ownership."""
     root = tmp_path / "root"
     etc = root / "etc"
     etc.mkdir(parents=True)

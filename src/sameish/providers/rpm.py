@@ -17,6 +17,7 @@ from pathlib import Path
 from ..model import Classification, Coverage, Resource
 from ..rules import classify
 from ..runner import Runner
+from . import finish_index, index_path
 from .pacman import PacmanResult as ProviderResult
 from .pacman import _failure
 
@@ -52,8 +53,11 @@ def parse_reasons(text: str) -> dict[str, str]:
     return {k: v.get("reason", "") for k, v in pkgs.items() if isinstance(v, dict)}
 
 
-def parse_files(text: str, prefix: str = "/etc/") -> tuple[set[str], set[str], dict[str, str], dict[str, str]]:
-    """Return (owned files, owned dirs with '/', config file -> package, owned path -> package)."""
+def parse_files(text: str, prefix: str = "/etc/", index: dict | None = None
+                ) -> tuple[set[str], set[str], dict[str, str], dict[str, str]]:
+    """Return (owned files, owned dirs with '/', config file -> package, owned path -> package).
+
+    With index, also record each package's executables and desktop app ids."""
     files: set[str] = set()
     dirs: set[str] = set()
     config: dict[str, str] = {}
@@ -63,6 +67,8 @@ def parse_files(text: str, prefix: str = "/etc/") -> tuple[set[str], set[str], d
         if len(parts) != 4:
             continue
         pkg, path, perms, flags = parts
+        if index is not None and not perms.startswith("d"):
+            index_path(index, pkg, path)
         if not path.startswith(prefix):
             continue
         owner.setdefault(path, pkg)
@@ -108,11 +114,14 @@ def collect(runner: Runner, root: Path) -> tuple[ProviderResult, dict[str, str] 
     files = runner.run(["rpm", "-qa", "--qf", QF_FILES])
     config: dict[str, str] = {}
     owner: dict[str, str] = {}
+    index: dict = {}
     if files.ok:
-        out.owned_files, out.owned_dirs, config, owner = parse_files(files.stdout)
+        out.owned_files, out.owned_dirs, config, owner = parse_files(files.stdout, index=index)
         out.ownership_known = True
     else:
         out.warnings.append(_failure(files) + "; /etc file ownership unknown")
+
+    out.package_index = finish_index(index, {p["name"]: p["url"] for p in packages})
 
     verify = runner.run(["rpm", "-Va", "--configfiles"])
     # rpm -V exits 1 when any file differs; that is the normal case.

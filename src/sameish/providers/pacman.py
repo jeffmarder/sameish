@@ -3,7 +3,7 @@
 Commands used (all read-only, run with LC_ALL=C):
   pacman -Qii   package metadata, install reason, backup-file checksum status
   pacman -Qqm   foreign packages (not in any configured sync database)
-  pacman -Qlq   paths owned by installed packages
+  pacman -Ql    paths owned by installed packages
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from ..model import Classification, Coverage, Resource
 from ..rules import classify
 from ..runner import CommandResult, Runner
+from . import finish_index, index_path
 
 C = Classification
 
@@ -87,14 +88,23 @@ def parse_qii(text: str) -> list[PackageInfo]:
     return packages
 
 
-def parse_owned(text: str, prefix: str = "/etc/") -> tuple[set[str], set[str]]:
-    """Return (files, directories) owned under prefix. Directories keep a trailing '/'."""
+def parse_owned(text: str, prefix: str = "/etc/", index: dict | None = None) -> tuple[set[str], set[str]]:
+    """Parse `pacman -Ql` ("pkg /path") or `-Qlq` ("/path") output.
+
+    Return (files, directories) owned under prefix; directories keep a trailing '/'.
+    With index, also record each package's executables and desktop app ids.
+    """
     files: set[str] = set()
     dirs: set[str] = set()
     for line in text.splitlines():
-        if not line.startswith(prefix):
+        pkg, sep, path = line.partition(" ")
+        if not sep:
+            pkg, path = "", line
+        if index is not None and pkg:
+            index_path(index, pkg, path)
+        if not path.startswith(prefix):
             continue
-        (dirs if line.endswith("/") else files).add(line)
+        (dirs if path.endswith("/") else files).add(path)
     return files, dirs
 
 
@@ -116,6 +126,7 @@ class PacmanResult:
     owned_files: set[str] = field(default_factory=set)
     owned_dirs: set[str] = field(default_factory=set)
     ownership_known: bool = False
+    package_index: dict = field(default_factory=dict)
 
 
 BACKUP_STATUSES = ("modified", "unmodified", "unreadable", "missing")
@@ -142,12 +153,14 @@ def collect(runner: Runner) -> PacmanResult:
     _package_resources(out, packages, foreign, foreign_known)
     _backup_resources(out, packages, bool(qii.ok))
 
-    ql = runner.run(["pacman", "-Qlq"])
+    ql = runner.run(["pacman", "-Ql"])
+    index: dict = {}
     if ql.ok:
-        out.owned_files, out.owned_dirs = parse_owned(ql.stdout)
+        out.owned_files, out.owned_dirs = parse_owned(ql.stdout, index=index)
         out.ownership_known = True
     else:
         out.warnings.append(_failure(ql) + "; /etc file ownership unknown")
+    out.package_index = finish_index(index, {p.name: p.url for p in packages})
     return out
 
 

@@ -64,15 +64,51 @@ def test_stow_and_services():
     assert c.services_only_left == ["libvirtd.service"]
 
 
-def test_packages_only_compared_within_a_distribution():
-    c = compare(LEFT, RIGHT)
-    assert c.packages_only_left is None
-    assert any("cross-distribution" in n for n in c.notes)
-    same_distro = copy.deepcopy(RIGHT)
-    same_distro["host"]["os"]["ID"] = "arch"
-    same_distro["resources"].append(res("package", "zsh", "selected", scope="system", status="explicit"))
-    c = compare(LEFT, same_distro)
-    assert c.packages_only_left == [] and c.packages_only_right == ["zsh"]
+def ix(url="", bins=(), apps=()):
+    return {"url": url, "bins": list(bins), "apps": list(apps)}
+
+
+def test_package_matching_across_distributions():
+    from sameish.compare import match_package
+    other = {
+        "fd-find": ix("https://github.com/sharkdp/fd", ["fdfind"]),
+        "brave-browser": ix("https://brave.com", ["brave-browser"], ["brave-browser.desktop"]),
+        "vim-enhanced": ix("http://www.vim.org/", ["vim", "rvim"]),
+        "kate": ix("https://kde.org", ["kate"]),
+        "neovim": ix("https://neovim.io/", ["nvim"]),
+    }
+    assert match_package("neovim", ix(), other).status == "same-name"
+    m = match_package("brave-bin", ix("https://brave.com/", ["brave"], ["brave-browser.desktop"]), other)
+    assert (m.status, m.candidates) == ("other-name", ["brave-browser"])
+    m = match_package("vim", ix("https://www.vim.org", ["vim", "xxd"]), other)
+    assert (m.status, m.candidates) == ("other-name", ["vim-enhanced"])
+    # Same upstream but a different executable name: only a weak match.
+    m = match_package("fd", ix("https://github.com/sharkdp/fd/", ["fd"]), other)
+    assert (m.status, m.candidates) == ("possible", ["fd-find"])
+    # Arch's kate also ships kwrite; kwrite alone elsewhere is not kate.
+    no_kate = {k: v for k, v in other.items() if k != "kate"}
+    no_kate["kwrite"] = ix("https://kate-editor.org", ["kwrite"], ["org.kde.kwrite.desktop"])
+    m = match_package("kate", ix("https://kate-editor.org", ["kate", "kwrite"],
+                                 ["org.kde.kate.desktop", "org.kde.kwrite.desktop"]), no_kate)
+    assert (m.status, m.candidates) == ("possible", ["kwrite"])
+    # A shared family website alone is not evidence.
+    assert match_package("dolphin", ix("https://kde.org", ["dolphin"]), other).status == "missing"
+
+
+def test_compare_packages_uses_the_other_side_index():
+    left = copy.deepcopy(LEFT)
+    left["resources"].append(res("package", "brave-bin", "selected", scope="system", status="explicit"))
+    left["package_index"] = {"helix": ix(bins=["hx"]), "brave-bin": ix(bins=["brave"], apps=["brave-browser.desktop"])}
+    right = copy.deepcopy(RIGHT)
+    right["resources"].append(res("package", "zsh", "selected", scope="system", status="explicit"))
+    right["package_index"] = {"helix": ix(bins=["hx"]), "brave-browser": ix(apps=["brave-browser.desktop"]),
+                              "zsh": ix(bins=["zsh"])}
+    c = compare(left, right)
+    assert c.packages_both == 1  # helix
+    (m,) = c.package_matches_left
+    assert (m.name, m.status, m.candidates) == ("brave-bin", "other-name", ["brave-browser"])
+    (m,) = c.package_matches_right
+    assert (m.name, m.status) == ("zsh", "missing")
 
 
 def test_missing_fingerprints_are_not_assumed_equal():

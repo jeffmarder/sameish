@@ -8,6 +8,7 @@ another machine and are treated as untrusted data.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -52,6 +53,69 @@ class SettingDiff:
 
 
 @dataclass
+class PackageMatch:
+    name: str  # chosen on this side
+    status: str  # "same-name", "other-name", "possible", "missing"
+    candidates: list[str] = field(default_factory=list)
+    evidence: list[str] = field(default_factory=list)
+
+
+def normalize_url(url: str) -> str:
+    u = url.strip().lower()
+    u = re.sub(r"^[a-z+]+://", "", u)
+    u = re.sub(r"^www\.", "", u)
+    u = re.sub(r"(\.git)?/*$", "", u)
+    return u
+
+
+def _meaningful_url(u: str) -> bool:
+    # A bare project-family site (kde.org, gnome.org, archlinux.org) identifies nothing on its own.
+    return "/" in u and len(u.split("/", 1)[1]) > 1
+
+
+def match_package(name: str, entry: dict[str, Any], other: dict[str, dict[str, Any]]) -> PackageMatch:
+    """Find what provides `name` (indexed on its own machine as entry) among other's installed packages."""
+    if name in other:
+        return PackageMatch(name, "same-name", [name], ["same package name"])
+    bins, apps = set(entry.get("bins", [])), set(entry.get("apps", []))
+    url = normalize_url(entry.get("url", ""))
+    url_ok = _meaningful_url(url)
+    scored: dict[str, tuple[int, list[str]]] = {}
+    for cand, ce in other.items():
+        score, why = 0, []
+        shared_apps = apps & set(ce.get("apps", []))
+        shared_bins = bins & set(ce.get("bins", []))
+        same_url = url_ok and normalize_url(ce.get("url", "")) == url
+        if shared_apps:
+            score = max(score, 80)
+            why.append("app " + ", ".join(sorted(shared_apps)[:2]))
+        if shared_bins:
+            primary = name in shared_bins or any(b in cand for b in shared_bins)
+            score = max(score, 90 if same_url else 70 if primary else 40)
+            why.append("runs " + ", ".join(sorted(shared_bins)[:3]))
+        if same_url:
+            score = max(score, 60 if not (shared_apps or shared_bins) else score)
+            why.append("same upstream")
+        if score:
+            scored[cand] = (score, why)
+    if not scored:
+        return PackageMatch(name, "missing")
+    best = max(v[0] for v in scored.values())
+    top = sorted(c for c, v in scored.items() if v[0] == best)
+    evidence = sorted({w for c in top for w in scored[c][1]})
+    status = "other-name" if best >= 70 else "possible"
+    # A package's own program (named after it) must be present for a full match: Arch's `kate`
+    # also ships kwrite, but kwrite alone on the other machine is not kate.
+    own = {b for b in bins if b == name} | {a for a in apps if a.removesuffix(".desktop").rsplit(".", 1)[-1] == name}
+    if own and status == "other-name":
+        found = set().union(*(set(other[c].get("bins", [])) | set(other[c].get("apps", [])) for c in top))
+        if not own & found:
+            status = "possible"
+            evidence.append(f"{' / '.join(sorted(own))} itself not found")
+    return PackageMatch(name, status, top, evidence)
+
+
+@dataclass
 class Comparison:
     left: dict[str, Any]
     right: dict[str, Any]
@@ -66,6 +130,9 @@ class Comparison:
     services_only_right: list[str] = field(default_factory=list)
     packages_only_left: list[str] | None = None
     packages_only_right: list[str] | None = None
+    packages_both: int = 0
+    package_matches_left: list[PackageMatch] = field(default_factory=list)  # chosen on left, not on right
+    package_matches_right: list[PackageMatch] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -82,7 +149,11 @@ class Comparison:
             },
             "stow_packages": {"only_left": self.stow_only_left, "only_right": self.stow_only_right},
             "services": {"only_left": self.services_only_left, "only_right": self.services_only_right},
-            "packages": {"only_left": self.packages_only_left, "only_right": self.packages_only_right},
+            "packages": {
+                "chosen_on_both": self.packages_both,
+                "left_on_right": [m.__dict__ for m in self.package_matches_left],
+                "right_on_left": [m.__dict__ for m in self.package_matches_right],
+            },
             "notes": self.notes,
         }
 
@@ -190,14 +261,8 @@ def compare(left: dict[str, Any], right: dict[str, Any]) -> Comparison:
         cmp.notes.append("services not compared: /etc not inspected on both machines")
     if "packages" not in both:
         cmp.notes.append("packages not compared: not inventoried on both machines")
-    elif cmp.left["os_id"] == cmp.right["os_id"] and cmp.left["os_id"] != "?":
-        pl, pr = _chosen_packages(left), _chosen_packages(right)
-        cmp.packages_only_left, cmp.packages_only_right = sorted(pl - pr), sorted(pr - pl)
     else:
-        cmp.notes.append(
-            f"packages not compared: {cmp.left['os_name']} and {cmp.right['os_name']} need "
-            "cross-distribution package matching (not implemented yet)"
-        )
+        _compare_packages(cmp, left, right)
     cmp.notes.append("home settings are compared by content fingerprint; values are not shown")
     return cmp
 
@@ -221,3 +286,28 @@ def _compare_home(cmp: Comparison, left: dict[str, Any], right: dict[str, Any]) 
 
     sl, sr = _linked_stow_packages(left), _linked_stow_packages(right)
     cmp.stow_only_left, cmp.stow_only_right = sorted(sl - sr), sorted(sr - sl)
+
+
+def _index(inv: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    ix = inv.get("package_index")
+    if isinstance(ix, dict):
+        return {k: v for k, v in ix.items() if isinstance(k, str) and isinstance(v, dict)}
+    return {}
+
+
+def _compare_packages(cmp: Comparison, left: dict[str, Any], right: dict[str, Any]) -> None:
+    pl, pr = _chosen_packages(left), _chosen_packages(right)
+    il, ir = _index(left), _index(right)
+    cmp.packages_both = len(pl & pr)
+    for chosen, own, other, out in ((pl - pr, il, ir, cmp.package_matches_left),
+                                    (pr - pl, ir, il, cmp.package_matches_right)):
+        for name in sorted(chosen):
+            if not other:
+                out.append(PackageMatch(name, "missing", evidence=["other machine has no package index"]))
+                continue
+            out.append(match_package(name, own.get(name, {}), other))
+    if cmp.left["os_id"] != cmp.right["os_id"]:
+        cmp.notes.append(
+            "packages matched across distributions by executables, desktop app ids and upstream URLs "
+            "against everything installed on the other machine; 'possible' matches are weak evidence"
+        )

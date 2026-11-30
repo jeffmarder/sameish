@@ -6,7 +6,7 @@ from conftest import FIXTURES, needs_non_root
 
 
 def scan(root):
-    files, dirs = parse_owned((FIXTURES / "pacman_Qlq.txt").read_text())
+    files, dirs = parse_owned((FIXTURES / "pacman_Ql.txt").read_text())
     return scan_etc(root, files, dirs)
 
 

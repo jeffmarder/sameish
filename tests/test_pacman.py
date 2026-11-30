@@ -23,7 +23,7 @@ def test_parse_qii_fields_and_backups():
 
 
 def test_parse_owned_filters_prefix():
-    files, dirs = pacman.parse_owned((FIXTURES / "pacman_Qlq.txt").read_text())
+    files, dirs = pacman.parse_owned((FIXTURES / "pacman_Ql.txt").read_text())
     assert "/etc/pacman.conf" in files
     assert "/etc/pacman.d/" in dirs
     assert not any(p.startswith("/usr") for p in files | dirs)
@@ -72,7 +72,7 @@ def test_failed_queries_produce_partial_results(pacman_results):
     pacman_results[QLQ] = CommandResult(QLQ, None, error="timed out after 120s")
     result = pacman.collect(FixtureRunner(pacman_results, {"pacman"}))
     assert any("-Qqm" in w for w in result.warnings)
-    assert any("-Qlq" in w and "timed out" in w for w in result.warnings)
+    assert any("-Ql" in w and "timed out" in w for w in result.warnings)
     assert result.ownership_known is False
     # Packages still inventoried; foreign status left unknown rather than false.
     pkgs = by_id(r for r in result.resources if r.kind == "package")

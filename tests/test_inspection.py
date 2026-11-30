@@ -22,7 +22,7 @@ def test_end_to_end_json(runner, arch_root):
     areas = {c["area"] for c in inv["coverage"]}
     assert {"package-history", "file-history"} <= areas
     # Only the read-only commands we expect were run.
-    assert set(runner.calls) == {("pacman", "-Qii"), ("pacman", "-Qqm"), ("pacman", "-Qlq")}
+    assert set(runner.calls) == {("pacman", "-Qii"), ("pacman", "-Qqm"), ("pacman", "-Ql")}
 
 
 def test_output_is_deterministic(pacman_results, arch_root):
@@ -48,7 +48,7 @@ def test_missing_pacman(arch_root):
 
 
 def test_etc_scan_skipped_without_ownership(pacman_results, arch_root):
-    del pacman_results[("pacman", "-Qlq")]
+    del pacman_results[("pacman", "-Ql")]
     inv = inspect(FixtureRunner(pacman_results, {"pacman"}), root=arch_root, machine="x86_64")
     assert any("/etc scan skipped" in w for w in inv.warnings)
     assert not any(r.provider == "fs" for r in inv.resources)

@@ -74,6 +74,9 @@ class Inventory:
     coverage: list[Coverage] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     generator: str = ""
+    # Every installed package: {name: {"url": str, "bins": [...], "apps": [...]}}, for matching
+    # packages across machines and distributions.
+    package_index: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -83,4 +86,5 @@ class Inventory:
             "resources": [r.to_dict() for r in sorted(self.resources, key=Resource.sort_key)],
             "coverage": [c.to_dict() for c in self.coverage],
             "warnings": list(self.warnings),
+            "package_index": {k: self.package_index[k] for k in sorted(self.package_index)},
         }

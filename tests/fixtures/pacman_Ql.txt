@@ -1,0 +1,17 @@
+filesystem /etc/
+filesystem /etc/crypttab
+filesystem /etc/fstab
+filesystem /etc/group
+filesystem /etc/hosts
+pacman /etc/makepkg.conf
+filesystem /etc/os-release
+pacman /etc/pacman.conf
+pacman /etc/pacman.d/
+filesystem /etc/sealed/
+sudo /etc/sudo.conf
+sudo /etc/sudoers
+filesystem /etc/systemd/
+filesystem /etc/systemd/system/
+filesystem /usr/
+filesystem /usr/bin/
+pacman /usr/bin/pacman

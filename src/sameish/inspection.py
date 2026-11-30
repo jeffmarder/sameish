@@ -67,6 +67,7 @@ def inspect(
 
 def _inspect_arch(inv: Inventory, runner: Runner, root: Path) -> None:
     result = pacman.collect(runner)
+    inv.package_index = result.package_index
     inv.resources.extend(result.resources)
     inv.coverage.extend(result.coverage)
     inv.warnings.extend(result.warnings)
@@ -99,6 +100,7 @@ def _inspect_arch(inv: Inventory, runner: Runner, root: Path) -> None:
 
 def _inspect_rpm(inv: Inventory, runner: Runner, root: Path) -> None:
     result, _reasons = rpm.collect(runner, root)
+    inv.package_index = result.package_index
     inv.resources.extend(result.resources)
     inv.coverage.extend(result.coverage)
     inv.warnings.extend(result.warnings)

@@ -289,15 +289,35 @@ def render_comparison(cmp, width: int | None = None) -> str:
         body.extend(_wrapped(cmp.services_only_right, width, "    "))
     section("Services enabled", body)
 
-    if cmp.packages_only_left is not None:
+    for src, dst, matches in ((L, R, cmp.package_matches_left), (R, L, cmp.package_matches_right)):
+        if not matches:
+            continue
         body = []
-        if cmp.packages_only_left:
-            body.append(f"  only on {L} ({len(cmp.packages_only_left)}):")
-            body.extend(_wrapped(cmp.packages_only_left, width, "    "))
-        if cmp.packages_only_right:
-            body.append(f"  only on {R} ({len(cmp.packages_only_right)}):")
-            body.extend(_wrapped(cmp.packages_only_right, width, "    "))
-        section("Packages you chose", body)
+        missing = [m.name for m in matches if m.status == "missing"]
+        same = [m.name for m in matches if m.status == "same-name"]
+        other = [m for m in matches if m.status == "other-name"]
+        possible = [m for m in matches if m.status == "possible"]
+        if missing:
+            body.append(f"  Not installed on {dst} ({len(missing)}):")
+            body.extend(_wrapped(missing, width, "    "))
+        if other:
+            body.append(f"  Installed on {dst} under another name ({len(other)}):")
+            for m in other:
+                more = f" +{len(m.candidates) - 3}" if len(m.candidates) > 3 else ""
+                why = textwrap.shorten("; ".join(m.evidence), 70, placeholder=" …")
+                body.append(f"    {m.name} -> {' / '.join(m.candidates[:3])}{more}  ({why})")
+        if possible:
+            body.append(f"  Possible matches on {dst}, weak evidence ({len(possible)}):")
+            for m in possible:
+                why = textwrap.shorten("; ".join(m.evidence), 70, placeholder=" …")
+                body.append(f"    {m.name} ~ {' / '.join(m.candidates[:3])}  ({why})")
+        if same:
+            body.append(f"  Installed on {dst} too, but not chosen there (pulled in as a dependency) ({len(same)}):")
+            body.extend(_wrapped(same, width, "    "))
+        section(f"Packages chosen on {src} ({len(matches)} not chosen on {dst})", body)
+    if cmp.packages_both:
+        out.append("")
+        out.append(f"Packages chosen on both: {cmp.packages_both} (not listed)")
 
     if cmp.notes:
         out.append("")
