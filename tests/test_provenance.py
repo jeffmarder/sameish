@@ -87,3 +87,24 @@ def test_file_provenance(runner, arch_root):
     assert rs["/etc/pacman.conf"].classification == C.SELECTED
     assert rs["/etc/systemd/system/multi-user.target.wants/sshd.service"].classification == C.CANDIDATE
     assert rs["/etc/machine-id"].classification == C.MACHINE  # rules are not overridden by time
+
+
+def test_archinstall_additional_packages(runner, arch_root):
+    cfg = arch_root / "var" / "log" / "archinstall"
+    cfg.mkdir(parents=True)
+    (cfg / "user_configuration.json").write_text('{"packages": ["pacman", 7], "profile": {}}')
+    inv = inspect(runner, root=arch_root, machine="x86_64")
+    pkgs = {r.id: r for r in inv.resources if r.kind == "package"}
+    assert pkgs["pacman"].classification == C.SELECTED
+    assert any("additional package" in e for e in pkgs["pacman"].evidence)
+    assert pkgs["base"].classification == C.BASELINE
+    assert inv.warnings == []
+
+
+def test_archinstall_config_malformed(runner, arch_root):
+    cfg = arch_root / "var" / "log" / "archinstall"
+    cfg.mkdir(parents=True)
+    (cfg / "user_configuration.json").write_text("{not json")
+    inv = inspect(runner, root=arch_root, machine="x86_64")
+    assert any("user_configuration.json unreadable" in w for w in inv.warnings)
+    assert {r.id: r for r in inv.resources}["pacman"].classification == C.BASELINE

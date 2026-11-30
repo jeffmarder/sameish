@@ -60,7 +60,7 @@ def test_render_hides_by_default(runner, arch_root):
     assert "Packages you chose" in text
     assert "/etc/pacman.conf" in text
     assert "/etc/machine-id" not in text
-    assert "Hidden config:" in text and "--all" in text
+    assert "Hidden:" in text and "--all" in text
     assert "chosen by the installer" in text
     full = render(inv, show_all=True, width=100)
     assert "/etc/machine-id" in full

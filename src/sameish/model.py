@@ -20,6 +20,7 @@ class Classification(StrEnum):
     SELECTED = "selected"  # direct evidence of a choice or change
     BASELINE = "baseline"  # came with the initial installation (installer choices)
     CANDIDATE = "candidate"  # probably yours; inferred, not proven
+    UNCLASSIFIED = "unclassified"  # present, but no baseline to tell your changes from defaults
     MACHINE = "machine"  # identity/hardware; expected to differ between machines
     GENERATED = "generated"  # produced by tools; not a preference
     SENSITIVE = "sensitive"  # secrets/keys; metadata only, never contents

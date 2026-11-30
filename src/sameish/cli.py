@@ -19,6 +19,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_inspect = sub.add_parser("inspect", help="show what makes this machine distinctive (read-only)")
     p_inspect.add_argument("--json", action="store_true", help="emit versioned JSON inventory")
+    p_inspect.add_argument("--no-home", action="store_true", help="skip home directory discovery")
     p_inspect.add_argument(
         "--all", action="store_true", help="also list machine-specific, generated and sensitive items"
     )
@@ -30,7 +31,9 @@ def main(argv: list[str] | None = None) -> int:
         from .render import render
         from .runner import LocalRunner
 
-        inv = inspect(LocalRunner())
+        from pathlib import Path
+
+        inv = inspect(LocalRunner(), home=None if args.no_home else Path.home())
         if args.json:
             json.dump(inv.to_dict(), sys.stdout, indent=2)
             sys.stdout.write("\n")

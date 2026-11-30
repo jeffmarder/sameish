@@ -11,6 +11,7 @@ Status: Phase 0, read-only Arch discovery. Nothing here writes to the system.
 uv run sameish inspect          # human summary; hides machine-specific, generated, sensitive items
 uv run sameish inspect --all    # include hidden categories
 uv run sameish inspect --json   # versioned inventory (schema sameish.inventory/0)
+uv run sameish inspect --no-home  # skip home directory discovery
 uv run pytest                   # fixture tests (no live system access)
 ```
 
@@ -37,6 +38,17 @@ directories.
 - **Services enabled**: unowned unit links in `/etc/systemd/{system,user}`, one per unit.
 - **Couldn't check**: unreadable without privileges. Unknown, not unmodified.
   Summarised by package unless `--all`.
+- **Home config** (runs on any distro): top-level dotfiles and the first level of
+  `~/.config` only.
+  - Symlinks into a Stow-style folder (`~/.dotfiles/<pkg>/...`) are reported as
+    managed by you, with the packages linked and not linked on this machine.
+  - A live file that also exists in an unlinked Stow package is flagged for review
+    (identical or different).
+  - Dotfiles are compared with their `/etc/skel` originals by digest.
+  - Browser/Electron profiles, keys, credentials, history, caches and toolchains
+    are excluded without being read.
+  - Everything else is **unclassified**: present, but without a baseline to tell
+    your changes from app defaults. It is never labelled a customization.
 - **Hidden** (shown with `--all`, always in JSON): machine identity and hardware
   layout, generated state, secrets. See `src/sameish/rules.py`.
 
@@ -50,7 +62,9 @@ directories.
 - File provenance uses modification times: an edit made while pacman was running, or a
   daemon rewriting its own state, can be misattributed.
 - Original package file contents are not recovered (Phase 1).
+- Home: no per-app baselines yet (Phase 1), so most `~/.config` content is
+  unclassified. `~/.local`, Flatpak data and GSettings/dconf values are not inspected.
 - Not yet inspected: systemd runtime state/presets/masks, hardware/environment facts,
-  home configuration.
+  software installed outside pacman (`~/.local/bin`, cargo, npm, uv tool, mise).
 - Account and group changes (`/etc/passwd`, `/etc/group`) are hidden as machine-specific
   until there is a proper model for them.

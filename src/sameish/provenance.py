@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime
 from pathlib import Path
@@ -17,11 +18,39 @@ def _when(c) -> str:
     return c.start.date().isoformat()
 
 
-def apply_package_provenance(resources: list[Resource], history: History) -> Coverage:
+ARCHINSTALL_CONFIG = "var/log/archinstall/user_configuration.json"
+MAX_CONFIG_BYTES = 1_000_000
+
+
+def read_installer_selections(root: Path) -> tuple[set[str], str | None]:
+    """Packages a user picked in the installer, if the installer saved them.
+
+    archinstall can leave user_configuration.json with a top-level "packages" list
+    (its "additional packages" menu). Format not validated against every release;
+    anything unexpected is ignored rather than guessed at.
+    """
+    path = root / ARCHINSTALL_CONFIG
+    try:
+        if path.stat().st_size > MAX_CONFIG_BYTES:
+            return set(), f"{'/' + ARCHINSTALL_CONFIG} ignored: larger than expected"
+        data = json.loads(path.read_text(errors="replace"))
+    except FileNotFoundError:
+        return set(), None
+    except (OSError, ValueError) as exc:
+        return set(), f"{'/' + ARCHINSTALL_CONFIG} unreadable: {exc}"
+    packages = data.get("packages") if isinstance(data, dict) else None
+    if not isinstance(packages, list):
+        return set(), f"{'/' + ARCHINSTALL_CONFIG} has no package list"
+    return {p for p in packages if isinstance(p, str) and p}, None
+
+
+def apply_package_provenance(
+    resources: list[Resource], history: History, installer_selected: set[str] = frozenset()
+) -> Coverage:
     requested = history.requested_on_live_system()
     first = history.first_installed_by()
     by_installer = history.named_by_installer()
-    counts = {"requested_after_install": 0, "from_installer": 0, "installed_by_other_command": 0, "no_history": 0}
+    counts = {"requested_after_install": 0, "picked_in_installer": 0, "from_installer": 0, "installed_by_other_command": 0, "no_history": 0}
 
     for r in resources:
         if r.kind != "package" or r.status != "explicit":
@@ -34,7 +63,14 @@ def apply_package_provenance(resources: list[Resource], history: History) -> Cov
             r.evidence.append(f"you requested it on {_when(c)}: `{c.short()}`")
             continue
         origin = by_installer.get(name) or first.get(name)
-        if origin is not None and origin.installer:
+        if origin is not None and origin.installer and name in installer_selected:
+            counts["picked_in_installer"] += 1
+            r.attrs["requested"] = origin.start.isoformat()
+            r.evidence.append(
+                f"you picked it as an additional package in the installer on {_when(origin)} "
+                "(archinstall user_configuration.json)"
+            )
+        elif origin is not None and origin.installer:
             counts["from_installer"] += 1
             r.classification = C.BASELINE
             r.attrs["installer_step"] = origin.index

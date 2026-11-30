@@ -32,6 +32,21 @@ def _date(r: Resource) -> str:
 
 
 def _describe(r: Resource) -> str:
+    if r.status == "stow-dir":
+        text = "Stow directory, linked here: " + ", ".join(r.attrs.get("linked_packages", []))
+        if r.attrs.get("unlinked_packages"):
+            text += "; not linked: " + ", ".join(r.attrs["unlinked_packages"])
+        return text
+    if r.status in ("stow-copy-same", "stow-copy-differs"):
+        how = "same as" if r.status == "stow-copy-same" else "differs from"
+        return f"not linked; {how} {r.attrs.get('stow_copy')}"
+    if r.status == "app-profile":
+        return "browser/app profile, not inspected"
+    if r.status == "excluded":
+        return r.evidence[0].removeprefix("rule: ") if r.evidence else "excluded"
+    if r.status in ("skel", "changed"):
+        what = "identical to /etc/skel" if r.status == "skel" else "changed from /etc/skel"
+        return what + _date(r)
     if r.kind == "config-dir":
         if r.status == "not-walked":
             return "directory, contents not inspected"
@@ -132,8 +147,8 @@ def render(inv: Inventory, show_all: bool = False, width: int | None = None) -> 
             body.extend(_wrapped([r.id for r in members], width, "    "))
         section(f"Packages from installation ({len(installer_pkgs)})", body)
 
-    # Configuration
-    configs = [r for r in rs if r.kind not in ("package", "service-link")]
+    # System configuration
+    configs = [r for r in rs if r.kind not in ("package", "service-link") and r.scope == "system"]
     services = [r for r in rs if r.kind == "service-link"]
 
     changed = [r for r in configs if r.classification == C.SELECTED]
@@ -145,10 +160,36 @@ def render(inv: Inventory, show_all: bool = False, width: int | None = None) -> 
     svc = [r for r in services if r.classification == C.CANDIDATE]
     section(f"Services enabled, probably by you ({len(svc)})", _path_table(svc))
 
+    # Home configuration
+    home = [r for r in rs if r.scope == "user"]
+    managed = [r for r in home if r.kind == "managed-link"]
+    if managed:
+        by_pkg: dict[tuple[str, str], list[Resource]] = {}
+        for r in managed:
+            by_pkg.setdefault((r.attrs["stow_dir"], r.attrs["package"]), []).append(r)
+        body = []
+        for (stow_dir, pkg), links in sorted(by_pkg.items()):
+            names = ", ".join(sorted(r.id for r in links))
+            body.extend(textwrap.wrap(f"{stow_dir} {pkg}: {names}", width=width,
+                                      initial_indent="  ", subsequent_indent="      "))
+        section(f"Home config you manage with Stow ({len(managed)} links)", body)
+
+    mine = [r for r in home if r.classification in (C.SELECTED, C.CANDIDATE) and r.kind != "managed-link"]
+    section(f"Home config you changed or added ({len(mine)})", _path_table(mine))
+
+    unclassified = [r for r in home if r.classification == C.UNCLASSIFIED]
+    if show_all:
+        section(f"Home app settings, not yet classified ({len(unclassified)})", _path_table(unclassified))
+    elif unclassified:
+        names = [r.id.removeprefix("~/.config/") + ("/" if r.kind == "config-dir" else "") for r in unclassified]
+        body = ["  Present, but there is no baseline yet to tell your changes from app defaults:"]
+        body.extend(_wrapped(names, width, "    "))
+        section(f"Home app settings, not yet classified ({len(unclassified)})", body)
+
     review = [r for r in rs if r.classification == C.REVIEW]
     section(f"Needs review ({len(review)})", _path_table(review))
 
-    unknown = [r for r in configs if r.classification == C.UNKNOWN]
+    unknown = [r for r in rs if r.kind != "package" and r.classification == C.UNKNOWN]
     if show_all:
         section(f"Couldn't check without privileges ({len(unknown)})", _path_table(unknown))
     elif unknown:
@@ -170,7 +211,7 @@ def render(inv: Inventory, show_all: bool = False, width: int | None = None) -> 
         parts = [f"{len(v)} {HIDDEN_LABELS[c]}" for c, v in hidden.items() if v]
         if parts:
             out.append("")
-            out.append(f"Hidden config: {', '.join(parts)} (show with --all)")
+            out.append(f"Hidden: {', '.join(parts)} (show with --all)")
 
     out.append("")
     out.append("Coverage")
