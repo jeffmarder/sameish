@@ -46,7 +46,7 @@ every machine, you'll be happier with tools built for that discipline: a Git
 repo with GNU Stow, [chezmoi](https://www.chezmoi.io/), Ansible, or
 [Nix](https://nixos.org/)/Home Manager.
 
-Keep your machines same-ish.
+Or you can keep your machines same-ish.
 
 ![Sameish showing what drifted between a laptop and a desktop](docs/screenshots/overview.png)
 
