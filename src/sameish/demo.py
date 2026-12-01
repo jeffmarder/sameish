@@ -1,5 +1,6 @@
 """A self-contained demo: two made-up machines ("laptop" on Arch, "desktop" on Fedora) in a
-temporary directory, for trying the UI and for screenshots. Nothing here touches the real
+temporary directory, for trying the UI and for screenshots. `ui --demo new` adds a third: the laptop
+freshly reinstalled on a new SSD ("fresh"), compared with a snapshot of the old laptop. Nothing here touches the real
 system or the user's state: homes and roots are temporary directories, package managers are
 simulated, and the decision state lives in the same temporary directory."""
 
@@ -104,12 +105,18 @@ INITIAL = {
     "desktop": {"firefox", "git", "neovim", "fzf", "ripgrep", "bat", "htop", "btop", "kitty",
                 "thunderbird", "starship", "rpmconf", "tailscale", "mesa-vulkan-drivers", "zsh", *SHARED},
 }
-FOREIGN = {"laptop": {"paru", "zed"}, "desktop": {"tailscale"}}
+# The fresh install: what the installer put there (not chosen by you, so not compared on its own).
+INITIAL["fresh"] = {"firefox", "git", "zsh", "mesa", "curl", "wget", "unzip", "rsync", "lsof", "strace", "wl-clipboard"}
+BASELINE = {"fresh": set(INITIAL["fresh"])}
+FAMILY = {"laptop": "arch", "desktop": "fedora", "fresh": "arch"}
+HOSTNAME = {"laptop": "laptop", "desktop": "desktop", "fresh": "laptop"}  # same laptop, new SSD
+FOREIGN = {"laptop": {"paru", "zed"}, "desktop": {"tailscale"}, "fresh": set()}
 DISTRO_SPECIFIC = {"paru": ["depends on the package manager (pacman)"],
                    "reflector": ["its description mentions Pacman"],
                    "rpmconf": ["depends on the package manager (python3-rpm)", "its description mentions rpmnew"]}
 SERVICES = {"laptop": {"syncthing.service (user)": ("default", "user"), "bluetooth.service": ("bluetooth", "system")},
-            "desktop": {"tailscaled.service": ("multi-user", "system"), "bluetooth.service": ("bluetooth", "system")}}
+            "desktop": {"tailscaled.service": ("multi-user", "system"), "bluetooth.service": ("bluetooth", "system")},
+            "fresh": {}}
 
 FLATHUB = "https://dl.flathub.org/repo/"
 FEDORA_OCI = "oci+https://registry.fedoraproject.org"
@@ -117,6 +124,7 @@ FEDORA_OCI = "oci+https://registry.fedoraproject.org"
 FLATPAK_REMOTES = {
     "laptop": {("flathub", "system"): (FLATHUB, []), ("flathub", "user"): (FLATHUB, [])},
     "desktop": {("flathub", "system"): (FLATHUB, []), ("fedora", "system"): (FEDORA_OCI, ["oci"])},
+    "fresh": {("flathub", "system"): (FLATHUB, [])},
 }
 # What each remote offers: {app id: display name}
 FLATPAK_OFFERS = {
@@ -132,6 +140,7 @@ FLATPAKS = {
     "desktop": {"org.gimp.GIMP": ("flathub", "system"), "org.libreoffice.LibreOffice": ("flathub", "system"),
                 "com.valvesoftware.Steam": ("flathub", "system"),
                 "org.fedoraproject.MediaWriter": ("fedora", "system")},
+    "fresh": {},
 }
 
 # Settings that are already the same on both machines.
@@ -184,12 +193,18 @@ HOME_FILES: dict[str, dict[str, str]] = {
         **SAME_FILES,
     },
 }
+HOME_FILES["fresh"] = {
+    ".config/kdeglobals": "[General]\nColorScheme=BreezeLight\n[KDE]\nSingleClick=false\n"
+                          "LookAndFeelPackage=org.kde.breeze.desktop\n",
+    ".config/user-dirs.dirs": SAME_FILES[".config/user-dirs.dirs"],
+}
 # ~/.local/bin: scripts (text) are compared like settings; programs by name only.
 LOCAL_BIN: dict[str, dict[str, bytes]] = {
     "laptop": {"backup-notes": b"#!/bin/sh\nrsync -a --delete ~/notes/ /mnt/backup/notes/\n",
                "jj": b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 64},
     "desktop": {"backup-notes": b"#!/bin/sh\nset -e\nrsync -a ~/notes/ /mnt/backup/notes/\n",
                 "restart-sunshine": b"#!/bin/sh\nsystemctl --user restart sunshine\n"},
+    "fresh": {},
 }
 LOCAL_BIN_LINKS = {"desktop": {"ollama": "../share/ollama/bin/ollama"}}
 # GSettings values set with dconf: {directory: {key: GVariant text}}.
@@ -199,6 +214,7 @@ DCONF = {
                "/org/virt-manager/virt-manager/": {"xmleditor-enabled": "true", "manager-window-width": "1100"}},
     "desktop": {"/org/gnome/desktop/interface/": {"color-scheme": "'default'", "cursor-size": "24"},
                 "/desktop/ibus/general/": {"preload-engines": "['xkb:us::eng']"}},
+    "fresh": {},
 }
 # The laptop's alacritty config is a Stow link into ~/.dotfiles.
 STOW_LINKS = {"laptop": {".config/alacritty/alacritty.toml": "../../.dotfiles/alacritty/.config/alacritty/alacritty.toml"}}
@@ -208,7 +224,9 @@ SYNCED_AT = "2026-10-01T09:00:00+00:00"
 
 # The diary: what each machine's package manager logged (installer runs left out, as Sameish does),
 # as (time, action, packages, command line).
-HISTORY_BEGINS = {"laptop": "2026-09-14T16:02:00+00:00", "desktop": "2026-08-30T11:20:00+00:00"}
+HISTORY_BEGINS = {"laptop": "2026-09-14T16:02:00+00:00", "desktop": "2026-08-30T11:20:00+00:00",
+                  "fresh": "2026-12-02T10:00:00+00:00"}
+SNAPSHOT_AT = "2026-12-01T21:30:00+00:00"  # the old laptop, saved the evening before the SSD swap
 HISTORY: dict[str, list[tuple[str, str, list[str], str]]] = {
     "laptop": [
         ("2026-09-14T17:10:00+00:00", "install", ["firefox", "git", "neovim", "fzf", "ripgrep", "zsh", "kitty"],
@@ -263,10 +281,12 @@ MTIMES = {
                 ".local/bin/backup-notes": "2026-10-25T09:15:00", ".local/bin/restart-sunshine": "2026-11-22T23:10:00",
                 ".local/bin/ollama": "2026-11-28T19:00:00"},
 }
-SERVICE_DATES = {"laptop": {"syncthing.service (user)": "2026-10-12T20:18:00+00:00",
+HISTORY["fresh"] = []  # only the installer so far
+MTIMES["fresh"] = {".config/kdeglobals": "2026-12-02T10:40:00", ".config/user-dirs.dirs": "2026-12-02T10:35:00"}
+SERVICE_DATES = {"fresh": {}, **{"laptop": {"syncthing.service (user)": "2026-10-12T20:18:00+00:00",
                             "bluetooth.service": "2026-09-14T17:12:00+00:00"},
                  "desktop": {"tailscaled.service": "2026-10-15T22:12:00+00:00",
-                             "bluetooth.service": "2026-09-02T14:05:00+00:00"}}
+                             "bluetooth.service": "2026-09-02T14:05:00+00:00"}}}
 
 
 class DemoRunner(FixtureRunner):
@@ -330,10 +350,8 @@ class DemoMachine(LocalMachine):
     """A demo machine: real files in a temporary home, simulated package manager."""
 
     def __init__(self, world: DemoWorld, name: str) -> None:
-        family = "arch" if name == "laptop" else "fedora"
-        runner = DemoRunner(family, FLATPAK_REMOTES[name])
-        runner.units = {u.split(" ")[0] for u in SERVICES["desktop" if name == "laptop" else "laptop"]} | \
-                       {u.split(" ")[0] for u in SERVICES[name]}
+        runner = DemoRunner(FAMILY[name], FLATPAK_REMOTES[name])
+        runner.units = {u.split(" ")[0] for units in SERVICES.values() for u in units}
         super().__init__(home=world.base / name / "home", root=world.base / name / "root", runner=runner, label=name)
         self.world, self.name = world, name
         runner.dconf = world.dconf[name]
@@ -346,13 +364,14 @@ class DemoMachine(LocalMachine):
 
 
 class DemoWorld:
-    def __init__(self, base: Path) -> None:
+    def __init__(self, base: Path, names: tuple[str, ...] = ("laptop", "desktop")) -> None:
         self.base = base
         self.packages = {k: set(v) for k, v in INITIAL.items()}
         self.services = {k: dict(v) for k, v in SERVICES.items()}
         self.flatpaks = {k: dict(v) for k, v in FLATPAKS.items()}
         self.dconf = {k: {p: dict(v) for p, v in dirs.items()} for k, dirs in DCONF.items()}
-        for name, family in (("laptop", "arch"), ("desktop", "fedora")):
+        for name in names:
+            family = FAMILY[name]
             root, home = base / name / "root", base / name / "home"
             (root / "etc").mkdir(parents=True, exist_ok=True)
             (root / "etc" / "os-release").write_text(
@@ -384,7 +403,8 @@ class DemoWorld:
         self.events: dict[str, list[dict[str, Any]]] = {
             name: [{"at": at, "action": action, "names": names, "others": 0, "command": cmd}
                    for at, action, names, cmd in HISTORY[name]] for name in HISTORY}
-        self.machines = {"left": DemoMachine(self, "laptop"), "right": DemoMachine(self, "desktop")}
+        self.by_name = {name: DemoMachine(self, name) for name in names}
+        self.machines = {"left": self.by_name["laptop"], "right": self.by_name["desktop"]}
 
     def simulate(self, name: str, argv: list[str]) -> None:
         names = argv[argv.index("--") + 1:] if "--" in argv else []
@@ -412,12 +432,12 @@ class DemoWorld:
                                       "names": names, "others": 0, "command": shlex.join(argv)})
 
     def inventory(self, spec: str) -> dict[str, Any]:
-        name = "laptop" if spec in ("laptop", "left") else "desktop"
-        family = "arch" if name == "laptop" else "fedora"
-        m = self.machines["left" if name == "laptop" else "right"]
+        name = {"left": "laptop", "right": "desktop"}.get(spec, spec)
+        family = FAMILY[name]
+        m = self.by_name[name]
         inv = inspect(FixtureRunner({}, tools=set()), root=m.root, machine="x86_64", home=m.home).to_dict()
         inv["warnings"] = []
-        inv["host"]["hostname"] = name
+        inv["host"]["hostname"] = HOSTNAME[name]
         inv["coverage"] = [c for c in inv["coverage"] if c["area"] not in ("flatpak", "dconf")]
         inv["coverage"] += [{"area": "flatpak", "counts": {}, "notes": []}, {"area": "dconf", "counts": {}, "notes": []},
                             {"area": "packages", "counts": {}, "notes": []},
@@ -431,9 +451,11 @@ class DemoWorld:
                 attrs["distro_specific"] = DISTRO_SPECIFIC[pkg]
             if pkg in FOREIGN[name] and family == "fedora":
                 attrs["repository"] = "tailscale-stable"
+            baseline = pkg in BASELINE.get(name, ())
             inv["resources"].append({"kind": "package", "id": pkg, "provider": "pacman" if family == "arch" else "rpm",
-                                     "scope": "system", "classification": "selected", "status": "explicit",
-                                     "evidence": ["demo"], "attrs": attrs})
+                                     "scope": "system", "classification": "baseline" if baseline else "selected",
+                                     "status": "explicit",
+                                     "evidence": ["installed by the installer" if baseline else "demo"], "attrs": attrs})
         inv["history"] = {"begins": HISTORY_BEGINS[name], "events": list(self.events[name])}
         inv["package_index"] = {n: {"url": cat.get(n, ("", "", [], []))[1], "bins": cat.get(n, ("", "", [], []))[2],
                                     "apps": cat.get(n, ("", "", [], []))[3]} for n in self.packages[name]}
@@ -471,6 +493,20 @@ def setup(base: Path) -> DemoWorld:
     world = DemoWorld(base)
     _seed_agreement(world)
     return world
+
+
+def setup_new(base: Path) -> tuple[DemoWorld, Path]:
+    """The "new SSD" demo: the laptop was saved to a snapshot the evening before, then reinstalled
+    from scratch. Returns the world (with the fresh machine) and the snapshot file."""
+    from . import snapshot
+
+    os.environ["XDG_STATE_HOME"] = str(base / "state")
+    world = DemoWorld(base, ("laptop", "desktop", "fresh"))
+    snap = snapshot.capture(world.inventory("laptop"), world.by_name["laptop"])
+    snap["created"] = SNAPSHOT_AT
+    path = base / "laptop-2026-12-01.sameish"
+    snapshot.write(path, snap)
+    return world, path
 
 
 def _seed_agreement(world: DemoWorld) -> None:

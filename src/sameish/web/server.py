@@ -94,6 +94,7 @@ class App:
                             "package": d.get("package")} for k, d in self.store.unstow_decisions()],
                 "notes": self.cmp.notes,
                 "meter": meter(self.cmp, self.items),
+                "readonly": {side: m is None or not getattr(m, "writable", True) for side, m in self.machines.items()},
             }
 
     def overview(self) -> dict[str, Any]:
@@ -597,15 +598,29 @@ def _run_server(app: App, open_browser: bool, port: int, banner: str = "") -> in
     return 0
 
 
-def serve_demo(open_browser: bool = True, port: int = 0) -> int:
+def demo_app(base: Path, kind: str = "pair") -> App:
+    """The demo session: two made-up machines, or ("new") a freshly reinstalled laptop and a
+    snapshot of how it was before."""
+    from ..demo import setup, setup_new
+    from ..snapshot import load
+
+    if kind == "new":
+        world, path = setup_new(base)
+        _, snap_machine = load(str(path))
+        return App("fresh", str(path), lambda spec: world.inventory("fresh") if spec == "fresh" else load(spec)[0],
+                   {"left": world.by_name["fresh"], "right": snap_machine})
+    world = setup(base)
+    return App("laptop", "desktop", world.inventory, world.machines)
+
+
+def serve_demo(open_browser: bool = True, port: int = 0, kind: str = "pair") -> int:
     import tempfile
 
-    from ..demo import setup
-
     with tempfile.TemporaryDirectory(prefix="sameish-demo-") as tmp:
-        world = setup(Path(tmp))
-        app = App("laptop", "desktop", world.inventory, world.machines)
-        return _run_server(app, open_browser, port, banner="demo with two made-up machines — ")
+        app = demo_app(Path(tmp), kind)
+        banner = ("demo: a freshly reinstalled laptop and a snapshot of the old one — " if kind == "new"
+                  else "demo with two made-up machines — ")
+        return _run_server(app, open_browser, port, banner=banner)
 
 
 def serve(left: str, right: str | None, open_browser: bool = True, port: int = 0,

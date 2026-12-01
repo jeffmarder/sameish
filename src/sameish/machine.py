@@ -103,9 +103,10 @@ def _no_symlink_parents(home: Path, path: Path) -> bool:
 # --- raw reads ----------------------------------------------------------------------------
 
 
-def read_raw(ids: list[str], home: Path) -> dict[str, Any]:
+def read_raw(ids: list[str], home: Path, machine_ok: bool = False) -> dict[str, Any]:
     """Unredacted content for copying, following only verified Stow links. Each file records
-    where it really lives ("path"), which is where a write to it must go."""
+    where it really lives ("path"), which is where a write to it must go. machine_ok also reads
+    machine-specific files (for a snapshot of this machine, never for copying elsewhere)."""
     from .content import walk_setting
 
     out: dict[str, Any] = {}
@@ -114,7 +115,7 @@ def read_raw(ids: list[str], home: Path) -> dict[str, Any]:
         try:
             files: dict[str, Any] = {}
             is_dir = False
-            for rel, p, pst, source in walk_setting(ident, home, max_files=10_000):
+            for rel, p, pst, source in walk_setting(ident, home, max_files=10_000, machine_ok=machine_ok):
                 if p is None:
                     raise ContentError(f"{ident}: too many files")
                 is_dir = is_dir or rel != ""
@@ -133,7 +134,7 @@ def read_raw(ids: list[str], home: Path) -> dict[str, Any]:
             out[ident] = {"kind": "dir" if is_dir else "file", "files": files}
         except FileNotFoundError:
             try:
-                _allowed(ident, False)
+                _allowed(ident, False, machine_ok)
                 out[ident] = {"kind": "missing", "files": {}}
             except ContentError as exc:
                 out[ident] = {"kind": "error", "error": str(exc), "files": {}}

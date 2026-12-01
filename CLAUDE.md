@@ -33,6 +33,7 @@ CI (`.github/workflows/ci.yml`) runs ruff and the tests on Python 3.12 and 3.13.
   - `providers/` holds `pacman.py`, `rpm.py`, `pacmanlog.py` and `dnfhistory.py`
     (provenance: installer vs user), plus `flatpak.py` and `dconf.py` (any distribution);
   - `etcscan.py`, `homescan.py` and `rules.py` handle discovery and the built-in rules;
+  - `snapshot.py` saves a machine to one file and serves it back as a read-only machine;
     `stowexit.py` replaces a Stow package's links with copies.
 - **Comparison and decisions:**
   - `compare.py` matches two inventories (`validate()` guards peer data);

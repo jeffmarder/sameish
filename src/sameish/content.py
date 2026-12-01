@@ -70,13 +70,19 @@ def canonical_home_id(ident: str) -> bool:
             and all(part not in ("", ".", "..") for part in ident[2:].split("/")))
 
 
-def _allowed(ident: str, is_dir: bool) -> None:
+def _refused(machine_ok: bool) -> tuple:
+    # Machine-specific files (monitor layout) are never copied between machines, but a snapshot of
+    # the machine itself keeps them. Secrets and generated files are refused either way.
+    return (C.SENSITIVE, C.GENERATED) if machine_ok else (C.SENSITIVE, C.GENERATED, C.MACHINE)
+
+
+def _allowed(ident: str, is_dir: bool, machine_ok: bool = False) -> None:
     if not canonical_home_id(ident):
         raise ContentError(f"not a home setting id: {ident!r}")
     # Check as both file and directory: a path that doesn't exist yet has no type.
     for as_dir in {is_dir, True, False}:
         rule = classify(ident, as_dir, HOME_RULES)
-        if rule is not None and rule.classification in (C.SENSITIVE, C.GENERATED, C.MACHINE):
+        if rule is not None and rule.classification in _refused(machine_ok):
             raise ContentError(f"{ident}: excluded ({rule.reason})")
 
 
@@ -115,21 +121,21 @@ def follow_stow(home: Path, p: Path, st: os.stat_result) -> tuple[Path, os.stat_
     return target, os.lstat(target), _tilde(home, target)
 
 
-def _excluded_any(ident: str) -> bool:
+def _excluded_any(ident: str, machine_ok: bool = False) -> bool:
     for as_dir in (True, False):
         rule = classify(ident, as_dir, HOME_RULES)
-        if rule is not None and rule.classification in (C.SENSITIVE, C.GENERATED, C.MACHINE):
+        if rule is not None and rule.classification in _refused(machine_ok):
             return True
     return False
 
 
-def walk_setting(ident: str, home: Path, max_files: int = MAX_FILES):
+def walk_setting(ident: str, home: Path, max_files: int = MAX_FILES, machine_ok: bool = False):
     """Yield (rel, path, stat, stow_source) for a setting's files, following only verified Stow
     links and skipping excluded paths. Raises ContentError for refused settings."""
     path = home / ident[2:] if ident.startswith("~/") else Path("/nonexistent")
     st = os.lstat(path)
     real, rst, source = follow_stow(home, path, st)
-    _allowed(ident, stat.S_ISDIR(rst.st_mode))
+    _allowed(ident, stat.S_ISDIR(rst.st_mode), machine_ok)
     if not stat.S_ISDIR(rst.st_mode):
         yield "", real, rst, source
         return
@@ -146,7 +152,7 @@ def walk_setting(ident: str, home: Path, max_files: int = MAX_FILES):
             est = e.stat(follow_symlinks=False)
             p2, est2, src2 = follow_stow(home, p, est)
             src2 = src2 or (f"{src}/{e.name}" if src else None)
-            if _excluded_any(f"{ident}/{rel}"):
+            if _excluded_any(f"{ident}/{rel}", machine_ok):
                 continue
             if stat.S_ISDIR(est2.st_mode):
                 if e.name not in SKIP_DIR_NAMES and est2.st_dev == rst.st_dev:

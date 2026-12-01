@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Each side is 'local' (this machine), a saved `inspect --json` file, "
         "or an SSH destination (Sameish runs there temporarily; nothing is installed).",
     )
-    p_compare.add_argument("left", help="'local', an inventory JSON file, or an SSH host")
+    p_compare.add_argument("left", help="'local', an SSH host, a snapshot or an inventory JSON file")
     p_compare.add_argument("right", nargs="?", help="as LEFT; with one argument, LEFT is compared to this machine")
     p_compare.add_argument("--json", action="store_true", help="emit the review items as JSON")
     p_compare.add_argument("--all", action="store_true", help="also show accepted and ignored items")
@@ -69,12 +69,21 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("decisions", help="list decisions for the machines in the last comparison")
 
+    p_snap = sub.add_parser("snapshot", help="save this machine to one file, to compare with after it's gone")
+    p_snap.add_argument("file", nargs="?", help="where to write it (default: HOSTNAME-DATE.sameish here)")
+
+    p_unpack = sub.add_parser("unpack", help="list what a snapshot holds, or print one file from it")
+    p_unpack.add_argument("file", help="a snapshot made by `sameish snapshot`")
+    p_unpack.add_argument("path", nargs="?", help="e.g. ~/.config/kitty/kitty.conf, /etc/pacman.conf or a "
+                          "GSettings directory such as /org/gnome/desktop/interface/")
+
     p_ui = sub.add_parser("ui", help="review differences in your browser (local web UI)")
-    p_ui.add_argument("left", nargs="?", help="'local', an inventory JSON file, or an SSH host")
+    p_ui.add_argument("left", nargs="?", help="'local', an SSH host, a snapshot or an inventory JSON file")
     p_ui.add_argument("right", nargs="?", help="as LEFT; with one argument, LEFT is compared to this machine")
     p_ui.add_argument("--no-browser", action="store_true", help="print the URL instead of opening a browser")
-    p_ui.add_argument("--demo", action="store_true",
-                      help="try it with two made-up machines in a temporary directory (changes nothing real)")
+    p_ui.add_argument("--demo", nargs="?", const="pair", choices=["pair", "new"],
+                      help="try it with made-up machines in a temporary directory (changes nothing real); "
+                           "'--demo new': a freshly reinstalled laptop and a snapshot of the old one")
     p_ui.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: any free port)")
     p_ui.add_argument("--refresh-metadata", action="store_true",
                       help="let dnf download repository metadata for availability lookups (network)")
@@ -152,10 +161,14 @@ def main(argv: list[str] | None = None) -> int:
             json.dump({"id": args.id, "error": str(exc)}, sys.stdout)
         sys.stdout.write("\n")
         return 0
+    if args.command == "snapshot":
+        return _snapshot(args)
+    if args.command == "unpack":
+        return _unpack(args)
     if args.command == "ui":
         from .web.server import serve, serve_demo
         if args.demo:
-            return serve_demo(open_browser=not args.no_browser, port=args.port)
+            return serve_demo(open_browser=not args.no_browser, port=args.port, kind=args.demo)
         if not args.left:
             print("sameish: ui needs a machine to compare with (or --demo)", file=sys.stderr)
             return 2
@@ -174,6 +187,9 @@ def _load_side(spec: str) -> dict:
 
     if spec == "local":
         data = inspect(LocalRunner(), home=Path.home()).to_dict()
+    elif Path(spec).is_file() and _is_snapshot(spec):
+        from .snapshot import load
+        return load(spec)[0]  # validated as it's read
     elif Path(spec).is_file():
         try:
             data = json.loads(Path(spec).read_text())
@@ -323,6 +339,9 @@ def _machine_for(spec: str):
 
     if spec == "local":
         return LocalMachine()
+    if Path(spec).is_file() and _is_snapshot(spec):
+        from .snapshot import load
+        return load(spec)[1]  # read-only: plans never change it
     if Path(spec).is_file():
         raise ValueError(f"{spec}: a saved inventory cannot be changed; use 'local' or an SSH host")
     return RemoteMachine(spec)
@@ -425,4 +444,83 @@ def _same(args) -> int:
         return 2
     eqv.save()
     print(f"{fam}:{','.join(names)} = {ofam}:{','.join(onames)}")
+    return 0
+
+
+def _is_snapshot(spec: str) -> bool:
+    from pathlib import Path
+
+    from .snapshot import is_snapshot
+    return is_snapshot(Path(spec))
+
+
+def _snapshot(args) -> int:
+    from pathlib import Path
+
+    from .inspection import inspect
+    from .machine import LocalMachine
+    from .runner import LocalRunner
+    from .snapshot import NOT_INCLUDED, capture, default_name, summary, write
+
+    print("sameish: inspecting this machine...", file=sys.stderr)
+    inventory = inspect(LocalRunner(), home=Path.home()).to_dict()
+    path = Path(args.file or default_name(inventory["host"].get("hostname") or "machine"))
+    if path.exists() or path.is_symlink():
+        print(f"sameish: {path} already exists; choose another name", file=sys.stderr)
+        return 1
+    print("sameish: reading settings...", file=sys.stderr)
+    snap = capture(inventory, LocalMachine())
+    try:
+        write(path, snap)
+    except OSError as exc:
+        print(f"sameish: {path}: {exc.strerror or exc}", file=sys.stderr)
+        return 1
+    print(f"Saved {path} (readable only by you, {path.stat().st_size / 1024 / 1024:.1f} MB):")
+    for line in summary(snap):
+        print(f"  {line}")
+    if snap["notes"]:
+        print(f"\nNot captured ({len(snap['notes'])}):")
+        for n in snap["notes"][:20]:
+            print(f"  {n}")
+        if len(snap["notes"]) > 20:
+            print(f"  … and {len(snap['notes']) - 20} more")
+    print("\nIt contains the contents of your settings files. Keep it somewhere private.")
+    print("Not included, so back these up separately if you need them:")
+    for n in NOT_INCLUDED:
+        print(f"  - {n}")
+    print(f"\nLater: sameish ui {path}   (compares this machine with the snapshot; the snapshot is never changed)")
+    return 0
+
+
+def _unpack(args) -> int:
+    from pathlib import Path
+
+    from .compare import InventoryError
+    from .snapshot import find_file, listing, read
+
+    try:
+        snap = read(Path(args.file))
+    except InventoryError as exc:
+        print(f"sameish: {exc}", file=sys.stderr)
+        return 1
+    if not args.path:
+        for line in listing(snap):
+            print(line)
+        return 0
+    found = find_file(snap, args.path)
+    if found is None:
+        print(f"sameish: {args.path} is not in this snapshot (`sameish unpack {args.file}` lists what is)",
+              file=sys.stderr)
+        return 1
+    if isinstance(found, str):  # a directory, a link or a skipped file: say what it is
+        print(found)
+        return 0
+    if sys.stdout.isatty():
+        if b"\0" in found:
+            print("sameish: a binary file; redirect it into a file instead", file=sys.stderr)
+            return 1
+        sys.stdout.write(found.decode("utf-8", errors="replace"))  # control characters escaped
+    else:
+        sys.stdout.flush()
+        sys.stdout.buffer.write(found)  # exact bytes, for restoring by hand
     return 0

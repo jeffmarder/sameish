@@ -100,6 +100,7 @@ You need Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 ```sh
 uv tool install git+https://github.com/jeffmarder/sameish
 sameish ui --demo                 # two made-up machines; changes nothing real
+sameish ui --demo new             # a freshly reinstalled laptop and a snapshot of the old one
 ```
 
 The demo builds a laptop and a desktop in a temporary directory. Everything works there,
@@ -132,6 +133,19 @@ sameish plan my-desktop           # preview (read-only)
 sameish apply my-desktop          # carry it out (asks first)
 sameish same arch:vulkan-radeon fedora:mesa-vulkan-drivers   # confirm a counterpart
 ```
+
+### Reinstalling, or replacing a machine
+
+```sh
+sameish snapshot                  # save this machine to one private file
+# ...reinstall, swap the SSD, or unbox the new one...
+sameish ui laptop-2026-12-01.sameish   # pick what to bring back
+```
+
+The snapshot is broad: every setting Sameish finds, the `/etc` files you changed, GSettings
+values, and your package lists. Bringing things back is selective, item by item, like any other
+review, and the snapshot itself is never changed. Secrets never go in it. `sameish unpack FILE`
+lists what's inside and prints any single file, for the things you'd rather restore by hand.
 
 ## What it looks at
 

@@ -29,6 +29,11 @@ const shortTitle = (t) => t.replace(/^~\/(\.config|\.local\/bin|\.local\/share\/
 const OVERRIDES = "~/.local/share/flatpak/overrides/";
 const sideName = (side) => (side === "left" ? L() : R());
 const other = (side) => (side === "left" ? "right" : "left");
+// A snapshot (or a saved inventory) can be copied from, never changed.
+const readOnly = (side) => !!(S.session.readonly || {})[side];
+const READ_ONLY_NOTE = "A snapshot can't be changed: keep it different or ignore it instead";
+// "Use SIDE's" changes the other machine.
+const blockedUse = (side) => readOnly(other(side));
 
 async function api(path, body) {
   // The session cookie (HttpOnly, SameSite=Strict) authenticates; X-Sameish proves the request
@@ -358,8 +363,10 @@ function renderBulk() {
     h("span", { class: "n" }, `${n} selected`),
     suggestions.length ? h("button", { class: "suggested", title: "Carry each one-sided change over to the other machine",
       onclick: () => followSuggestions(suggestions) }, `Follow suggestions (${suggestions.length})`) : null,
-    h("button", { class: "use-left", onclick: () => decide(keys, "use", "left") }, `Use ${L()}'s`),
-    h("button", { class: "use-right", onclick: () => decide(keys, "use", "right") }, `Use ${R()}'s`),
+    h("button", { class: "use-left", disabled: blockedUse("left"), title: blockedUse("left") ? READ_ONLY_NOTE : null,
+      onclick: () => decide(keys, "use", "left") }, `Use ${L()}'s`),
+    h("button", { class: "use-right", disabled: blockedUse("right"), title: blockedUse("right") ? READ_ONLY_NOTE : null,
+      onclick: () => decide(keys, "use", "right") }, `Use ${R()}'s`),
     h("button", { onclick: () => decide(keys, "different") }, "Keep different"),
     h("button", { onclick: () => decide(keys, "ignore") }, "Ignore"),
     h("button", { class: "ghost", onclick: () => decide(keys, "clear") }, "Clear"),
@@ -369,7 +376,7 @@ function renderBulk() {
 
 function suggestedSide(item) {
   const d = item.detail.drift;
-  return d && d.changed !== "both" ? d.changed : null;
+  return d && d.changed !== "both" && !blockedUse(d.changed) ? d.changed : null;
 }
 
 function driftBanner(item) {
@@ -427,6 +434,7 @@ function unstowDecision(side, pkg) {
 }
 
 function unstowControl(side, pkg) {
+  if (readOnly(side)) return h("span", { class: "sub" }, `${sideName(side)} is a snapshot: nothing to stop there.`);
   const d = unstowDecision(side, pkg);
   if (d) return h("span", {}, h("span", { class: `pill ${side}` }, "planned"),
     ` Stop using Stow for “${pkg}” on ${sideName(side)}. `,
@@ -572,9 +580,11 @@ function renderDetail(item, detail) {
     h("div", { class: "actions" },
       // Programs installed by hand can't be copied or removed by Sameish: no "use" buttons.
       item.area === "bin" ? null : h("button", { class: "use-left" + (on("use", "left") ? " on" : "") + (suggestedSide(item) === "left" ? " suggested" : ""),
+        disabled: blockedUse("left") && !on("use", "left"), title: blockedUse("left") ? READ_ONLY_NOTE : null,
         onclick: () => decide([item.key], "use", "left") },
         h("span", { class: "dot left" }), " ", labels.left),
       item.area === "bin" ? null : h("button", { class: "use-right" + (on("use", "right") ? " on" : "") + (suggestedSide(item) === "right" ? " suggested" : ""),
+        disabled: blockedUse("right") && !on("use", "right"), title: blockedUse("right") ? READ_ONLY_NOTE : null,
         onclick: () => decide([item.key], "use", "right") },
         h("span", { class: "dot right" }), " ", labels.right),
       h("button", { class: on("different") ? "on" : "", onclick: () => decide([item.key], "different") }, "Keep different"),
@@ -661,6 +671,7 @@ function keyTable(entries) {
     const cell = (side) => {
       const v = e[side];
       if (e.secret) return h("td", { class: `mono ${side}`, title: "Holds a secret; not copied key by key" }, v == null ? "not set" : v);
+      if (blockedUse(side) && chosen !== side) return h("td", { class: `mono ${side}` + (v == null ? " absent" : ""), title: READ_ONLY_NOTE }, v == null ? "not set" : v);
       return h("td", {
         class: `pick mono ${side}` + (v == null ? " absent" : "") + (chosen === side ? " chosen" : ""),
         tabindex: 0, title: `Use ${sideName(side)}'s value for this key`,
@@ -894,8 +905,8 @@ document.addEventListener("keydown", (e) => {
     case "k": case "ArrowUp": e.preventDefault(); go(idx < 0 ? 0 : -1); break;
     case "/": e.preventDefault(); $("search").focus(); break;
     case "x": if (cur) { S.checked.has(cur.key) ? S.checked.delete(cur.key) : S.checked.add(cur.key); renderList(); } break;
-    case "1": if (cur) decideAndAdvance(cur, "use", "left"); break;
-    case "2": if (cur) decideAndAdvance(cur, "use", "right"); break;
+    case "1": if (cur && !blockedUse("left")) decideAndAdvance(cur, "use", "left"); break;
+    case "2": if (cur && !blockedUse("right")) decideAndAdvance(cur, "use", "right"); break;
     case "d": if (cur) decideAndAdvance(cur, "different"); break;
     case "i": if (cur) decideAndAdvance(cur, "ignore"); break;
     case "s": if (cur && suggestedSide(cur)) decideAndAdvance(cur, "use", suggestedSide(cur)); break;
@@ -1146,7 +1157,7 @@ function meterHero(meter) {
     t.same ? h("span", {}, h("i", { class: "sw same" }), plural(t.same, "thing"), " the same") : null,
     t.equivalent ? h("span", {}, h("i", { class: "sw equivalent" }), `${t.equivalent} the same software under another name`) : null,
     t.kept ? h("span", {}, h("i", { class: "sw kept" }), `${t.kept} kept different on purpose`) : null,
-    t.unreconcilable ? h("span", {}, h("i", { class: "sw unreconcilable" }), `${t.unreconcilable} can't be reconciled across distributions`) : null,
+    t.unreconcilable ? h("span", {}, h("i", { class: "sw unreconcilable" }), `${t.unreconcilable} can't be installed on the other machine`) : null,
     t.planned ? h("span", {}, h("i", { class: "sw planned" }), `${t.planned} planned`) : null,
     t.differs ? h("span", {}, h("i", { class: "sw differs" }), `${t.differs} still differ`) : null,
   ].filter(Boolean);

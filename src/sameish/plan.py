@@ -120,12 +120,25 @@ def build_plan(cmp, items: list[Item], decisions: dict[str, dict[str, Any]], inv
     _plan_unstow(plan, decisions, side_of_key, inv)
     _plan_dconf_keys(plan, by_key, decisions, side_of_key)
     _resolve_packages(plan, pkg_requests, inv, machines, refresh_metadata, equivalences)
+    _block_read_only(plan, machines)
     _probe_units_and_stow(plan, machines)
     _probe_flatpak(plan, machines, refresh_metadata)
     _probe_unstow(plan, machines)
     _probe_dconf(plan, machines)
     plan.ops.sort(key=lambda o: (o.target, KIND_ORDER.index(o.kind) if o.kind in KIND_ORDER else 99, o.item))
     return plan
+
+
+def _block_read_only(plan: Plan, machines: dict[str, Machine]) -> None:
+    """Nothing runs on a snapshot or a saved inventory: block before any check is sent there."""
+    for side in ("left", "right"):
+        m = machines.get(side)
+        if m is not None and getattr(m, "writable", True):
+            continue
+        reason = "a snapshot can't be changed" if m is not None else "a saved inventory can't be changed"
+        for o in plan.ops:
+            if o.target == side:
+                o.status, o.reason = "blocked", reason
 
 
 # --- packages -----------------------------------------------------------------------------

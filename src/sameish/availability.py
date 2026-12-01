@@ -57,6 +57,8 @@ def enrich(items: list[Item], inv: dict[str, dict[str, Any]], machines: dict[str
         src, dest = sides
         chosen = (item.left if src == "left" else item.right) or {}
         pkg = source_package(inv[src], chosen.get("chosen", item.title))
+        if _family(inv[src]) == _family(inv[dest]) != "other":
+            pkg["distro_specific"] = []  # tied to its distribution, but this is the same distribution
         item.detail["distro_specific"] = pkg["distro_specific"]
         item.detail["distro_specific_strong"] = any(
             not r.startswith("installs package-manager files") for r in pkg["distro_specific"])

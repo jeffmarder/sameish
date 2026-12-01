@@ -6,3 +6,6 @@ dist/
 
 # Maintainer's private sprint notes and handoff (not published)
 docs/sprints/
+
+# Snapshots hold the contents of your settings files: never commit one by accident
+*.sameish

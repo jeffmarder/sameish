@@ -11,6 +11,9 @@ sameish inspect --all    # include hidden categories
 sameish inspect --json   # versioned inventory (schema sameish.inventory/4)
 sameish inspect --no-home  # skip home directory discovery
 sameish ui HOST          # review in your browser (local web UI, like fish_config)
+sameish snapshot [FILE]  # save this machine to one private file (default HOSTNAME-DATE.sameish)
+sameish ui FILE.sameish  # review this machine against a snapshot (the snapshot is read-only)
+sameish unpack FILE [PATH]       # list a snapshot, or print one file from it
 sameish compare HOST     # this machine vs an SSH host (nothing installed there)
 sameish compare A.json B.json   # two saved inventories; 'local' means this machine
 sameish decide use HOST ITEM...  # plan: make ITEM the same, HOST has the wanted version
@@ -302,6 +305,38 @@ For one-sided changes, the UI suggests carrying the change over: the suggested b
 is marked, there's a "Follow suggestions" bulk action, and `s` on the keyboard follows
 it. Drifted items come first, under "Drifted since last sync". Removals are only ever
 suggested, and still need `--allow-removals` at apply time.
+
+## Snapshots: reinstalling or replacing a machine
+
+`sameish snapshot` saves this machine to one gzip-compressed JSON file (`sameish.snapshot/1`),
+created 0600 and never overwritten. It's broad on purpose, because it may be the last copy:
+
+- the full inventory (packages, Flatpak apps and remotes, services, Stow links, package history);
+- the contents of **every** home setting the inventory found, including machine-specific ones
+  (monitor layout) and the Stow directory itself, read the way files are read for copying;
+- the `/etc` files the inventory found you changed or added, as far as your user can read them
+  (files only root can read are listed as not captured);
+- all GSettings values.
+
+Never in it: secrets (keys, credentials, password stores, browser and app profiles, command
+history, any file containing a private key), generated files and caches, app data. The command
+prints what it saved, what it couldn't capture and why, and what's never included.
+
+Restoring is selective. Any command that takes a machine also takes a snapshot file:
+`sameish ui laptop-2026-12-01.sameish` compares this machine with it, item by item. The snapshot
+is labelled "HOSTNAME snapshot" (a reinstalled machine usually keeps its hostname) and is
+read-only: buttons that would change it are disabled, and any operation planned for it is blocked
+("a snapshot can't be changed"). Copying from it works like copying from a live machine: its files
+are recreated in a private temporary directory, so the same reading, redaction and fingerprint
+checks apply. Machine-specific files are kept but never offered for copying.
+
+Sameish doesn't restore `/etc` by itself yet. `sameish unpack FILE` lists everything in a
+snapshot, and `sameish unpack FILE PATH` prints one file (exact bytes when redirected, with
+control characters escaped on a terminal), e.g. `sameish unpack laptop.sameish /etc/pacman.conf`.
+
+A snapshot file is validated like data from another machine when it's read back: every entry must
+belong to its inventory, paths must be canonical and stay inside home or `/etc`, modes can't carry
+setuid bits, and each file's content must match its recorded fingerprint.
 
 ## Plan and apply
 
