@@ -8,7 +8,7 @@ differences are classified, and what apply does.
 ```sh
 sameish inspect          # human summary; hides machine-specific, generated, sensitive items
 sameish inspect --all    # include hidden categories
-sameish inspect --json   # versioned inventory (schema sameish.inventory/2)
+sameish inspect --json   # versioned inventory (schema sameish.inventory/3)
 sameish inspect --no-home  # skip home directory discovery
 sameish ui HOST          # review in your browser (local web UI, like fish_config)
 sameish compare HOST     # this machine vs an SSH host (nothing installed there)
@@ -92,6 +92,11 @@ directories.
     `~/.local/bin/x -> ~/.local/share/x/versions/…`) are compared by name only, so a
     newer version isn't a difference. Sameish can't tell how a program was installed,
     so it never copies or removes one; the plan says so.
+- **GSettings values** (with home discovery): `dconf dump /`, one item per dconf
+  directory (usually one app's or one schema's settings). The inventory carries a
+  fingerprint per key, never the values; values are read when you look closer or
+  apply. The binary database (`~/.config/dconf/user`) is never read or written
+  directly.
 - **Flatpak permission overrides** (`flatpak override --user`, kept in
   `~/.local/share/flatpak/overrides/`): one item per app (and `global`). Each is a
   keyfile, compared and copied key by key like any INI setting. System-wide overrides
@@ -271,7 +276,8 @@ probes. It asks:
 - where a Flatpak app would come from (see [Flatpak apps](#flatpak-apps));
 - whether the unit exists;
 - whether `stow --no` reports a conflict;
-- which links a Stow package has, when you stop using Stow for it.
+- which links a Stow package has, when you stop using Stow for it;
+- whether `dconf write` can reach the session bus there.
 
 Each operation is ready, blocked (with the reason), needs review, or not possible.
 
@@ -289,12 +295,19 @@ time:
   `$XDG_STATE_HOME/sameish/backups/<time>/`, and the new one is written atomically
   with the source's mode. Symlinks and symlinked parents (Stow) are never written
   through. Excluded paths (secrets, state) are refused on both machines.
+- **GSettings:** both machines' values are read again first; if anything changed
+  since you decided, nothing is written. Then each key is set with `dconf write PATH
+  VALUE` (or `dconf reset PATH`), one argv list per key, run on the machine itself, so a
+  value never passes through a shell. A value that was redacted when you chose it is
+  refused key by key. Resetting values only the other machine lacks is a removal. Writes
+  need the session bus there (checked when planning).
 - **Key-level edits:** only the chosen keys change in INI/key=value files; everything
   else is left as it is. A key whose values changed since you decided, or that holds
   a secret, is refused.
 - **Services:** units that affect network or remote access (sshd, NetworkManager,
   firewalls, VPNs…) are never changed automatically.
-- **Removals:** removing packages, Flatpak apps, files, services or Stow links happens only with
+- **Removals:** removing packages, Flatpak apps, files, services or Stow links, and resetting
+  GSettings values, happens only with
   `--allow-removals`.
 - **Failures:** it stops at the first failure and reports what was done.
 
@@ -310,8 +323,11 @@ time:
   daemon rewriting its own state, can be misattributed.
 - Original package file contents are not recovered.
 - Home: there are no per-app baselines, so on a single machine most `~/.config` content
-  is unclassified. `~/.local` (apart from `~/.local/bin`), Flatpak app data
-  (`~/.var/app`) and GSettings/dconf values are not inspected.
+  is unclassified. `~/.local` (apart from `~/.local/bin`) and Flatpak app data
+  (`~/.var/app`) are not inspected.
+- GSettings: some dconf directories hold app state rather than preferences (file
+  chooser history, per-VM folders); they show up like any other difference, so
+  ignore or keep them different. System-wide dconf defaults and locks are not read.
 - Not yet inspected: systemd runtime state/presets/masks, hardware/environment facts,
   software installed by other tools (cargo, pipx, npm, uv tool, mise), system-wide
   Flatpak overrides.

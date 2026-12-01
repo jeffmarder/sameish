@@ -238,6 +238,12 @@ def probe(requests: list[dict[str, Any]], home: Path, root: Path = Path("/"),
             out.append({"exists": bool(_lines(runner.run(argv)))})
         elif kind == "stow":
             out.append(_probe_stow(req, home, runner))
+        elif kind == "dconf-read":
+            from .providers.dconf import read_dir
+            out.append(read_dir(runner, req.get("path")))
+        elif kind == "dconf-check":
+            from .providers.dconf import write_check
+            out.append(write_check(runner))
         elif kind == "stow-links":
             from .stowexit import links_probe
             out.append(links_probe(home, req))
@@ -289,6 +295,10 @@ class Machine:
         """Replace a Stow package's (planned) links with copies of their targets."""
         raise NotImplementedError
 
+    def dconf_apply(self, path: str, changes: dict[str, str | None]) -> dict[str, Any]:
+        """Set or reset GSettings keys in one dconf directory."""
+        raise NotImplementedError
+
     def home_path(self, rel: str) -> str:
         """How to name a path under this machine's home in a command line."""
         raise NotImplementedError
@@ -327,6 +337,10 @@ class LocalMachine(Machine):
     def unstow(self, stow_dir, package, links):
         from .stowexit import unstow
         return unstow(self.home, stow_dir, package, links)
+
+    def dconf_apply(self, path, changes):
+        from .providers.dconf import apply_changes
+        return apply_changes(self.runner, path, changes)
 
     def run_interactive(self, argv, privileged):
         cmd = (["sudo", "--"] if privileged else []) + argv
@@ -374,6 +388,9 @@ class RemoteMachine(Machine):
     def unstow(self, stow_dir, package, links):
         return self._call({"op": "unstow", "dir": stow_dir, "package": package, "links": links})
 
+    def dconf_apply(self, path, changes):
+        return self._call({"op": "dconf_apply", "path": path, "changes": changes})
+
     def run_interactive(self, argv, privileged):
         cmd = (["sudo", "--"] if privileged else []) + argv
         # -t: a terminal for sudo's password prompt. The command string is built only from
@@ -409,6 +426,8 @@ def serve_helper_request(payload: bytes) -> dict[str, Any]:
         return {"result": m.read_raw([str(i) for i in req.get("ids", [])])}
     if op == "write_files":
         return {"result": m.write_files(req.get("ops", []))}
+    if op == "dconf_apply":
+        return {"result": m.dconf_apply(req.get("path"), req.get("changes"))}
     if op == "unstow":
         links = req.get("links")
         return {"result": m.unstow(str(req.get("dir", "")), str(req.get("package", "")),

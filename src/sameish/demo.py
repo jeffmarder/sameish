@@ -152,6 +152,14 @@ LOCAL_BIN: dict[str, dict[str, bytes]] = {
                 "restart-sunshine": b"#!/bin/sh\nsystemctl --user restart sunshine\n"},
 }
 LOCAL_BIN_LINKS = {"desktop": {"ollama": "../share/ollama/bin/ollama"}}
+# GSettings values set with dconf: {directory: {key: GVariant text}}.
+DCONF = {
+    "laptop": {"/org/gnome/desktop/interface/": {"color-scheme": "'prefer-dark'", "cursor-size": "24",
+                                                  "font-name": "'Inter 11'"},
+               "/org/virt-manager/virt-manager/": {"xmleditor-enabled": "true", "manager-window-width": "1100"}},
+    "desktop": {"/org/gnome/desktop/interface/": {"color-scheme": "'default'", "cursor-size": "24"},
+                "/desktop/ibus/general/": {"preload-engines": "['xkb:us::eng']"}},
+}
 # The laptop's alacritty config is a Stow link into ~/.dotfiles.
 STOW_LINKS = {"laptop": {".config/alacritty/alacritty.toml": "../../.dotfiles/alacritty/.config/alacritty/alacritty.toml"}}
 # htop was agreed on the desktop's version; the laptop changed since (drift).
@@ -162,10 +170,11 @@ class DemoRunner(FixtureRunner):
     """Answers the read-only package-manager questions Sameish asks, from the catalog."""
 
     def __init__(self, family: str, remotes: dict[tuple[str, str], tuple[str, list[str]]] | None = None) -> None:
-        super().__init__({}, tools={"flatpak", "systemctl", "stow"} | ({"pacman"} if family == "arch" else {"dnf"}))
+        super().__init__({}, tools={"flatpak", "dconf", "systemctl", "stow"} | ({"pacman"} if family == "arch" else {"dnf"}))
         self.family = family
         self.units: set[str] = set()
         self.remotes = remotes or {}
+        self.dconf: dict[str, dict[str, str]] | None = None  # the world's live values, set by DemoMachine
 
     def run(self, argv):
         argv = tuple(argv)
@@ -185,6 +194,22 @@ class DemoRunner(FixtureRunner):
             unit = argv[-3] if "--no-legend" in argv else ""
             return CommandResult(argv, 0, f"{unit} disabled disabled\n" if unit in self.units else "", "")
         if argv[:1] == ("stow",):
+            return CommandResult(argv, 0, "", "")
+        if argv[:2] == ("dconf", "dump") and self.dconf is not None:
+            base = argv[2]
+            text = ""
+            for path, values in sorted(self.dconf.items()):
+                if path.startswith(base) and values:
+                    text += f"[{'/' if path == base else path[len(base):].rstrip('/')}]\n"
+                    text += "".join(f"{k}={v}\n" for k, v in sorted(values.items())) + "\n"
+            return CommandResult(argv, 0, text, "")
+        if argv[:2] in (("dconf", "write"), ("dconf", "reset")) and self.dconf is not None:
+            path, _, key = argv[2].rpartition("/")
+            if argv[1] == "write":
+                self.dconf.setdefault(path + "/", {})[key] = argv[3]
+            else:
+                self.dconf.get(path + "/", {}).pop(key, None)
+            print(f"sameish demo: would run: {shlex.join(argv)}", file=sys.stderr)
             return CommandResult(argv, 0, "", "")
         if argv[:2] == ("flatpak", "remotes"):
             inst = argv[2].removeprefix("--")
@@ -208,6 +233,7 @@ class DemoMachine(LocalMachine):
                        {u.split(" ")[0] for u in SERVICES[name]}
         super().__init__(home=world.base / name / "home", root=world.base / name / "root", runner=runner, label=name)
         self.world, self.name = world, name
+        runner.dconf = world.dconf[name]
 
     def run_interactive(self, argv, privileged):
         print(f"sameish demo: on {self.name}, would run: {'sudo ' if privileged else ''}{shlex.join(argv)}",
@@ -222,6 +248,7 @@ class DemoWorld:
         self.packages = {k: set(v) for k, v in INITIAL.items()}
         self.services = {k: dict(v) for k, v in SERVICES.items()}
         self.flatpaks = {k: dict(v) for k, v in FLATPAKS.items()}
+        self.dconf = {k: {p: dict(v) for p, v in dirs.items()} for k, dirs in DCONF.items()}
         for name, family in (("laptop", "arch"), ("desktop", "fedora")):
             root, home = base / name / "root", base / name / "home"
             (root / "etc").mkdir(parents=True, exist_ok=True)
@@ -266,8 +293,8 @@ class DemoWorld:
         inv = inspect(FixtureRunner({}, tools=set()), root=m.root, machine="x86_64", home=m.home).to_dict()
         inv["warnings"] = []
         inv["host"]["hostname"] = name
-        inv["coverage"] = [c for c in inv["coverage"] if c["area"] != "flatpak"]
-        inv["coverage"] += [{"area": "flatpak", "counts": {}, "notes": []},
+        inv["coverage"] = [c for c in inv["coverage"] if c["area"] not in ("flatpak", "dconf")]
+        inv["coverage"] += [{"area": "flatpak", "counts": {}, "notes": []}, {"area": "dconf", "counts": {}, "notes": []},
                             {"area": "packages", "counts": {}, "notes": []},
                             {"area": "etc-scan", "counts": {}, "notes": []}]
         cat = CATALOG[family]
@@ -290,6 +317,12 @@ class DemoWorld:
                                      "provider": "fs", "scope": "system", "classification": "candidate",
                                      "status": "unowned", "evidence": [],
                                      "attrs": {"unit": base, "wanted_by": f"{wanted}.target", "unit_scope": scope}})
+        from .providers.dconf import value_fp
+        for path, values in sorted(self.dconf[name].items()):
+            if values:
+                inv["resources"].append({"kind": "dconf-dir", "id": path, "provider": "dconf", "scope": "user",
+                                         "classification": "candidate", "status": "set", "evidence": ["demo"],
+                                         "attrs": {"keys": {k: value_fp(v) for k, v in sorted(values.items())}}})
         for (rname, inst), (url, opts) in FLATPAK_REMOTES[name].items():
             inv["resources"].append({"kind": "flatpak-remote", "id": rname, "provider": "flatpak", "scope": inst,
                                      "classification": "candidate", "status": "configured", "evidence": [],

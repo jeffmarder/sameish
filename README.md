@@ -134,6 +134,7 @@ sameish same arch:vulkan-radeon fedora:mesa-vulkan-drivers   # confirm a counter
 | Services | units you enabled | links in `/etc/systemd` |
 | Home | dotfiles and `~/.config` | content fingerprints; drill-down on demand |
 | Your programs | scripts and programs in `~/.local/bin` | scripts compared like settings; programs by name |
+| GSettings | values set in dconf (GNOME, GTK and other apps) | `dconf dump`, key by key; changed with `dconf write` |
 | Stow | settings managed by GNU Stow | compared by their source file; writes go to the source; stop using Stow per package when you like |
 
 What makes this machine *yours* is told apart from what came with it, using each
@@ -179,8 +180,7 @@ laptop and a Fedora desktop) and is now shared in case it's useful to you.
   known in general, so on a single machine most settings are "present"; comparing two
   machines is where differences become meaningful.
 - **Not yet covered:** software installed by other tools (`cargo`, `pipx`, `uv tool`,
-  `mise`), Flatpak app data and system-wide overrides, GSettings/dconf values, the
-  rest of `~/.local`.
+  `mise`), Flatpak app data and system-wide overrides, the rest of `~/.local`.
 
 ## More detail
 

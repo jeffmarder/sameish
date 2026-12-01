@@ -74,6 +74,9 @@ def validate(inv: Any, label: str) -> dict[str, Any]:
         if r["kind"] in FLATPAK_KINDS:
             _validate_flatpak(r, label)
             continue
+        if r["kind"] == "dconf-dir":
+            _validate_dconf(r, label)
+            continue
         if r.get("scope") == "user" and r["kind"] != "managed-link" and not canonical_home_id(r["id"]):
             raise InventoryError(f"{label}: unexpected home path {r['id']!r}")
         for key in ("contents", "managed_files"):
@@ -127,6 +130,15 @@ def _validate_flatpak(r: dict[str, Any], label: str) -> None:
             and len(attrs["url"]) <= fp.MAX_URL
     if not ok:
         raise InventoryError(f"{label}: malformed Flatpak record {str(r['id'])[:80]!r}")
+
+
+def _validate_dconf(r: dict[str, Any], label: str) -> None:
+    from .providers import dconf
+
+    keys = r.get("attrs", {}).get("keys")
+    if not (dconf.valid_dir(r["id"]) and isinstance(keys, dict) and keys
+            and all(dconf.valid_key(k) and isinstance(v, str) and len(v) <= 64 for k, v in keys.items())):
+        raise InventoryError(f"{label}: malformed dconf record {str(r['id'])[:80]!r}")
 
 
 @dataclass
@@ -239,11 +251,17 @@ class Comparison:
     flatpak_only_right: list[str] = field(default_factory=list)
     flatpak_both: int = 0
     flatpak_apps: dict[str, tuple[list | None, list | None]] = field(default_factory=dict)
+    # GSettings (dconf) directories: compared by per-key fingerprints, like settings files.
+    dconf_differing: list[SettingDiff] = field(default_factory=list)
+    dconf_only_left: list[str] = field(default_factory=list)
+    dconf_only_right: list[str] = field(default_factory=list)
+    dconf_same: int = 0
+    dconf_fps: dict[str, tuple[str | None, str | None]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "schema": "sameish.comparison/2",  # /1: Flatpak apps; /2: programs
+            "schema": "sameish.comparison/3",  # /1: Flatpak apps; /2: programs; /3: dconf
             "left": self.left,
             "right": self.right,
             "home": {
@@ -263,6 +281,8 @@ class Comparison:
             },
             "flatpak": {"installed_on_both": self.flatpak_both, "only_left": self.flatpak_only_left,
                         "only_right": self.flatpak_only_right},
+            "dconf": {"differing": [d.__dict__ for d in self.dconf_differing], "only_left": self.dconf_only_left,
+                      "only_right": self.dconf_only_right, "same": self.dconf_same},
             "notes": self.notes,
         }
 
@@ -407,6 +427,10 @@ def compare(left: dict[str, Any], right: dict[str, Any], equivalences=None) -> C
         _compare_flatpak(cmp, left, right)
     else:
         cmp.notes.append("Flatpak apps not compared: not inventoried on both machines")
+    if "dconf" in both:
+        _compare_dconf(cmp, left, right)
+    else:
+        cmp.notes.append("GSettings (dconf) not compared: not inventoried on both machines")
     cmp.notes.append("home settings are compared by content fingerprint; values are not shown")
     return cmp
 
@@ -472,6 +496,37 @@ def _compare_home(cmp: Comparison, left: dict[str, Any], right: dict[str, Any]) 
     sl, sr = _linked_stow_packages(left), _linked_stow_packages(right)
     cmp.stow_only_left, cmp.stow_only_right = sorted(sl - sr), sorted(sr - sl)
     cmp.same.update({f"stow:{p}": "linked" for p in sl & sr})
+
+
+def dconf_dirs(inv: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """{dconf directory: {key: value fingerprint}}."""
+    return {r["id"]: r["attrs"]["keys"] for r in inv["resources"]
+            if r["kind"] == "dconf-dir" and isinstance(r.get("attrs", {}).get("keys"), dict)}
+
+
+def dconf_fp(keys: dict[str, str] | None) -> str | None:
+    """Same as providers.dconf.dir_fp, from key fingerprints."""
+    if keys is None:
+        return None
+    return hashlib.sha256(json.dumps(dict(sorted(keys.items()))).encode()).hexdigest()[:16]
+
+
+def _compare_dconf(cmp: Comparison, left: dict[str, Any], right: dict[str, Any]) -> None:
+    dl, dr = dconf_dirs(left), dconf_dirs(right)
+    for path in sorted(set(dl) | set(dr)):
+        a, b = dl.get(path), dr.get(path)
+        cmp.dconf_fps[path] = (dconf_fp(a), dconf_fp(b))
+        if b is None:
+            cmp.dconf_only_left.append(path)
+        elif a is None:
+            cmp.dconf_only_right.append(path)
+        elif a == b:
+            cmp.dconf_same += 1
+            cmp.same[f"dconf:{path}"] = cmp.dconf_fps[path][0] or "?"
+        else:
+            cmp.dconf_differing.append(SettingDiff(
+                path, changed=sorted(k for k in set(a) & set(b) if a[k] != b[k]),
+                only_left=sorted(set(a) - set(b)), only_right=sorted(set(b) - set(a))))
 
 
 def flatpak_apps(inv: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:

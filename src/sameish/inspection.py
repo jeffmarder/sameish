@@ -13,7 +13,7 @@ from .homescan import scan_home
 from .model import Coverage, Inventory
 from .osinfo import is_arch_like, is_fedora_like, read_os_release
 from .provenance import apply_file_provenance, apply_package_provenance, read_installer_selections
-from .providers import flatpak, pacman, rpm
+from .providers import dconf, flatpak, pacman, rpm
 from .providers.dnfhistory import anaconda_install_end, parse_history
 from .providers.pacmanlog import parse_log
 from .runner import Runner
@@ -21,8 +21,8 @@ from .runner import Runner
 NOT_YET = [
     "systemd services beyond enablement links in /etc (runtime state, presets, masks)",
     "hardware and environment facts",
-    "home: files below the first level of the config directory, ~/.local (except ~/.local/bin), "
-    "Flatpak app data and GSettings values",
+    "home: files below the first level of the config directory, ~/.local (except ~/.local/bin) "
+    "and Flatpak app data",
     "software installed by other tools (cargo, pipx, npm, uv tool, mise)",
     "Arch: owned /etc files outside package backup lists (pacman -Qkk not run)",
 ]
@@ -75,6 +75,13 @@ def inspect(
     inv.warnings.extend(fp.warnings)
     if fp.coverage is not None:
         inv.coverage.append(fp.coverage)
+
+    if home is not None:
+        dc = dconf.collect(runner)
+        inv.resources.extend(dc.resources)
+        inv.warnings.extend(dc.warnings)
+        if dc.coverage is not None:
+            inv.coverage.append(dc.coverage)
 
     if home is not None:
         hs = scan_home(home, root)

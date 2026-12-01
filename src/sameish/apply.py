@@ -174,6 +174,8 @@ def apply_plan(plan: Plan, machines: dict[str, Machine], allow_removals: bool = 
                 ok = _apply_keys(op, plan, machines, side, echo, outcomes)
             elif op.kind == "stow-exit":
                 ok = _apply_unstow(op, machine, echo, outcomes)
+            elif op.kind in ("dconf-write", "dconf-reset"):
+                ok = _apply_dconf(op, plan, machines, side, echo, outcomes)
             else:
                 ok = _run_command(op, machine, echo, outcomes, [op])
             if not ok:
@@ -210,6 +212,68 @@ def _apply_unstow(op: Op, machine: Machine, echo, outcomes) -> bool:
     outcomes.append(Outcome(op, False, msg))
     echo(f"✗ {op.summary}: {msg}")
     return False
+
+
+def _dconf_values(machine: Machine, path: str) -> dict[str, str] | None:
+    from .providers import dconf
+    try:
+        (a,) = machine.probe([{"kind": "dconf-read", "path": path}])
+    except Exception:
+        return None
+    vals = a.get("values") if isinstance(a, dict) and a.get("ok") is True else None
+    if not isinstance(vals, dict) or not all(dconf.valid_key(k) and dconf.valid_value(v) for k, v in vals.items()):
+        return None
+    return vals
+
+
+def _apply_dconf(op: Op, plan: Plan, machines, dest, echo, outcomes) -> bool:
+    """Re-read both machines, check nothing changed since you decided, then `dconf write`/`reset`
+    one key at a time on the destination."""
+    from .providers import dconf
+
+    path, src = op.params["path"], op.params["source"]
+
+    def fail(msg: str) -> bool:
+        outcomes.append(Outcome(op, False, msg))
+        echo(f"✗ {op.summary}: {msg}")
+        return False
+
+    if not dconf.valid_dir(path) or src not in ("left", "right"):
+        return fail("invalid dconf operation")
+    vals = {s: _dconf_values(machines[s], path) for s in ("left", "right")}
+    if vals["left"] is None or vals["right"] is None:
+        return fail("couldn't read the values on both machines")
+    changes: dict[str, str | None] = {}
+    if "keys" in op.params:  # key-level choices
+        shown = {s: dconf.shown(vals[s]) for s in vals}
+        mk = {"left": plan.left["machine_key"], "right": plan.right["machine_key"]}
+        for key, fingerprint in op.params["keys"].items():
+            if not dconf.valid_key(key):
+                return fail("invalid dconf key")
+            if _fp({mk["left"]: shown["left"].get(key), mk["right"]: shown["right"].get(key)}) != fingerprint:
+                return fail(f"{key} changed since you decided; review it again")
+            if shown[src].get(key) != vals[src].get(key):
+                return fail(f"{key} holds a secret; it isn't copied key by key")
+            changes[key] = vals[src].get(key)
+    else:
+        expect = op.params.get("expect") or {}
+        for s in ("left", "right"):
+            if (dconf.dir_fp(vals[s]) if vals[s] else None) != expect.get(s):
+                return fail("changed since the plan was made; compare again")
+        s_vals, d_vals = vals[src], vals[dest]
+        if op.kind == "dconf-write":
+            changes = {k: v for k, v in s_vals.items() if d_vals.get(k) != v}
+        else:
+            changes = {k: None for k in d_vals if k not in s_vals}
+    res = machines[dest].dconf_apply(path, changes)
+    if not isinstance(res, dict) or res.get("ok") is not True:
+        from .plan import peer_text
+        done = res.get("done") if isinstance(res, dict) else None
+        return fail(peer_text((res or {}).get("error") if isinstance(res, dict) else "unexpected answer")
+                    + (f" ({len(done)} value(s) already changed)" if done else ""))
+    outcomes.append(Outcome(op, True))
+    echo(f"✓ {op.summary}")
+    return True
 
 
 def after_apply(outcomes: list[Outcome], store) -> None:

@@ -57,7 +57,7 @@ function toast(msg, error = false) {
 
 // ---------- item vocabulary ----------
 const AREAS = [
-  ["all", "Everything"], ["drift", "Drifted since last sync"], ["package", "Packages"], ["irreconcilable", "↳ Can't reconcile"], ["flatpak", "Flatpak apps"], ["bin", "Programs"], ["home", "Settings"],
+  ["all", "Everything"], ["drift", "Drifted since last sync"], ["package", "Packages"], ["irreconcilable", "↳ Can't reconcile"], ["flatpak", "Flatpak apps"], ["bin", "Programs"], ["home", "Settings"], ["dconf", "GSettings"],
   ["service", "Services"], ["stow", "Stow links"],
 ];
 const VIEWS = [
@@ -122,13 +122,14 @@ function groupInfo(item) {
     return [`Only on ${sideName(side)}`, 2];
   }
   if (item.area === "flatpak") return [`Only on ${sideName(side)}`, 1];
+  if (item.area === "dconf") return s === "differs" ? ["Different on each machine", 1] : [`Set only on ${sideName(side)}`, 2];
   if (item.area === "bin") return [`Programs only on ${sideName(side)} — installed by hand`, 3];
   if (item.area === "service") return [`Enabled only on ${sideName(side)}`, 1];
   if (item.area === "stow") return [`Linked only on ${sideName(side)}`, 1];
   return [s, 99];
 }
 
-const AREA_LABEL = { package: "Packages", flatpak: "Flatpak apps", bin: "Programs", home: "Settings", service: "Services", stow: "Stow links" };
+const AREA_LABEL = { package: "Packages", flatpak: "Flatpak apps", bin: "Programs", home: "Settings", dconf: "GSettings", service: "Services", stow: "Stow links" };
 
 // Scripts in ~/.local/bin are home items (compared and copied like settings) but listed with programs.
 // Flatpak permission overrides are home items too, listed with Flatpak apps.
@@ -176,10 +177,10 @@ function metaLine(item) {
     if (!e) return null;
     return [e.name, e.origin, e.installation === "user" ? "for your user" : null].filter(Boolean).join(" · ");
   }
-  if (item.area === "home" && item.state === "differs") {
+  if ((item.area === "home" || item.area === "dconf") && item.state === "differs") {
     const parts = [];
-    if (d.changed && d.changed.length) parts.push(d.changed[0] === "" ? "content differs" :
-      `${d.changed.length} file${d.changed.length === 1 ? "" : "s"} differ`);
+    const noun = item.area === "dconf" ? "value" : "file", n = (d.changed || []).length;
+    if (n) parts.push(d.changed[0] === "" ? "content differs" : `${n} ${noun}${n === 1 ? " differs" : "s differ"}`);
     if (d.only_left && d.only_left.length) parts.push(`${d.only_left.length} only on ${L()}`);
     if (d.only_right && d.only_right.length) parts.push(`${d.only_right.length} only on ${R()}`);
     if (item.sub_decisions) parts.push(`${item.sub_decisions} key${item.sub_decisions === 1 ? "" : "s"} decided`);
@@ -205,10 +206,11 @@ function useLabels(item) {
   const side = sideOf(item);
   if (s.startsWith("only-") || s.startsWith("linked-only-")) {
     const has = side, lacks = other(side);
-    let noun = item.area === "service" ? "Enable" : item.area === "stow" ? "Link" : ["package", "flatpak"].includes(item.area) ? "Install" : "Copy";
+    let noun = item.area === "service" ? "Enable" : item.area === "stow" ? "Link" : ["package", "flatpak"].includes(item.area) ? "Install"
+      : item.area === "dconf" ? "Set" : "Copy";
     const av = item.detail.availability;
     if (item.area === "package" && av && av.status === "other-name" && av.candidates.length === 1) noun = `Install ${av.candidates[0]}`;
-    const undo = item.area === "service" ? "Disable" : item.area === "stow" ? "Unlink" : "Remove";
+    const undo = item.area === "service" ? "Disable" : item.area === "stow" ? "Unlink" : item.area === "dconf" ? "Reset" : "Remove";
     return {
       [has]: `${noun} on ${sideName(lacks)}`,
       [lacks]: `${undo} on ${sideName(has)}`,
@@ -252,7 +254,7 @@ function renderHeader() {
     h("span", {}, h("b", {}, n("open")), " to review"),
     n("changed") ? h("span", {}, h("b", {}, n("changed")), " changed") : null,
     h("span", {}, h("b", {}, n("planned") + (s.unstow || []).length), " planned"),
-    h("span", {}, h("b", {}, s.same.home + s.same.packages + (s.same.flatpak || 0)), " already the same"),
+    h("span", {}, h("b", {}, s.same.home + s.same.packages + (s.same.flatpak || 0) + (s.same.dconf || 0)), " already the same"),
   ].filter(Boolean));
 }
 
@@ -284,7 +286,7 @@ function renderList() {
     return;
   }
   const groups = new Map();
-  const AREA_RANK = { package: 0, flatpak: 1, bin: 2, home: 3, service: 4, stow: 5 };
+  const AREA_RANK = { package: 0, flatpak: 1, bin: 2, home: 3, dconf: 4, service: 5, stow: 6 };
   for (const i of items) {
     const [label, rank] = groupInfo(i);
     const g = (S.area === "all" ? AREA_LABEL[areaOf(i)] + " — " : "") + label;
@@ -313,7 +315,7 @@ function renderList() {
       },
         h("input", { type: "checkbox", checked: S.checked.has(i.key), "aria-label": `Select ${i.title}`,
           onclick: () => { S.checked.has(i.key) ? S.checked.delete(i.key) : S.checked.add(i.key); renderBulk(); renderGroupsOnly(); } }),
-        h("div", { class: "title" + (i.area === "home" ? " mono" : "") }, shortTitle(i.title), driftTag(i), stowTags(i),
+        h("div", { class: "title" + (["home", "dconf"].includes(i.area) ? " mono" : "") }, shortTitle(i.title), driftTag(i), stowTags(i),
           meta ? h("span", { class: "meta" }, meta) : null),
         decisionPill(i)));
     }
@@ -459,6 +461,8 @@ function statement(item) {
   const s = item.state, side = sideOf(item);
   const d = item.detail || {};
   switch (true) {
+    case s === "differs" && item.area === "dconf": return `These GSettings values (dconf) differ between the machines.`;
+    case item.area === "dconf": return `Only ${sideName(side)} has GSettings values set here; the other machine uses the defaults.`;
     case s === "differs" && areaOf(item) === "flatpak": return `The Flatpak permission override for ${overrideApp(item)} differs between the machines.`;
     case areaOf(item) === "flatpak" && item.area === "home": return `Only ${sideName(side)} has a Flatpak permission override for ${overrideApp(item)}.`;
     case s === "differs": return `This ${areaOf(item) === "bin" ? "script" : "setting"} exists on both machines with different content.`;
@@ -538,7 +542,7 @@ function renderDetail(item, detail) {
   const on = (action, side) => d && d.action === action &&
     (!side || d.source === S.session[side].machine_key) && item.view !== "changed";
   const parts = [
-    h("div", { class: "dhead" }, h("h2", { class: item.area === "home" ? "mono" : "" }, item.title),
+    h("div", { class: "dhead" }, h("h2", { class: ["home", "dconf"].includes(item.area) ? "mono" : "" }, item.title),
       h("div", { class: "key mono" }, item.key)),
     h("p", { class: "statement" }, statement(item)),
     driftBanner(item),
@@ -558,7 +562,7 @@ function renderDetail(item, detail) {
   ];
   if (detail === null) parts.push(h("div", { class: "spinner" }, "Looking closer…"));
   else if (detail.error) parts.push(h("div", { class: "errors" }, detail.error));
-  else if (item.area === "home") parts.push(...homeDetail(item, detail));
+  else if (item.area === "home" || item.area === "dconf") parts.push(...homeDetail(item, detail));
   else if (item.area === "package") parts.push(packageDetail(item, detail));
   else if (item.area === "flatpak") parts.push(flatpakDetail(item));
   else if (item.area === "stow") parts.push(h("div", { class: "stowexit" }, unstowControl(sideOf(item), item.title)));
@@ -599,7 +603,7 @@ function homeDetail(item, detail) {
 function fileCard(item, f) {
   const name = f.name || shortTitle(item.title);
   const sub = { "only-left": `only on ${L()}`, "only-right": `only on ${R()}`, "same-values": "same values, different formatting" }[f.status]
-    || (f.kind === "keys" ? `${f.entries.length} key${f.entries.length === 1 ? "" : "s"} differ` : f.kind === "binary" ? "binary" : "text differs");
+    || (f.kind === "keys" ? `${f.entries.length} key${f.entries.length === 1 ? " differs" : "s differ"}` : f.kind === "binary" ? "binary" : "text differs");
   const card = h("div", { class: "card" }, h("header", {}, h("span", { class: "mono" }, name), h("span", { class: "sub" }, sub)));
   const body = h("div", {});
   if (f.kind === "keys" && f.entries) {

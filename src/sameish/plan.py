@@ -26,8 +26,8 @@ DANGEROUS_UNITS = re.compile(
 
 # A Stow exit comes after file writes and key patches: those were planned against the Stow source.
 KIND_ORDER = ["package-install", "package-mark", "flatpak-install", "file-write", "file-delete", "keys-patch",
-              "stow-link", "stow-exit", "service-enable", "stow-unlink", "service-disable", "flatpak-remove",
-              "package-remove"]
+              "dconf-write", "stow-link", "stow-exit", "service-enable", "stow-unlink", "dconf-reset",
+              "service-disable", "flatpak-remove", "package-remove"]
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
@@ -113,13 +113,17 @@ def build_plan(cmp, items: list[Item], decisions: dict[str, dict[str, Any]], inv
             _plan_flatpak(plan, item, src)
         elif item.area == "bin":
             _plan_program(plan, item, src)
+        elif item.area == "dconf":
+            _plan_dconf(plan, item, src, inv)
 
     _plan_key_decisions(plan, by_key, decisions, side_of_key, inv)
     _plan_unstow(plan, decisions, side_of_key, inv)
+    _plan_dconf_keys(plan, by_key, decisions, side_of_key)
     _resolve_packages(plan, pkg_requests, inv, machines, refresh_metadata, equivalences)
     _probe_units_and_stow(plan, machines)
     _probe_flatpak(plan, machines, refresh_metadata)
     _probe_unstow(plan, machines)
+    _probe_dconf(plan, machines)
     plan.ops.sort(key=lambda o: (o.target, KIND_ORDER.index(o.kind) if o.kind in KIND_ORDER else 99, o.item))
     return plan
 
@@ -268,6 +272,8 @@ def _plan_key_decisions(plan: Plan, by_key, decisions, side_of_key, inv) -> None
         item = by_key.get(base)
         if item is None or (item.decision and item.decision.get("action") in ("use", "ignore")):
             continue  # whole-item decisions win
+        if item.area == "dconf":
+            continue  # planned by _plan_dconf_keys
         src = side_of_key.get(d.get("source"))
         rel, _, k = rest.partition("::")
         if src is None or not k:
@@ -353,6 +359,73 @@ def _probe_units_and_stow(plan: Plan, machines: dict[str, Machine]) -> None:
                 o.reason = peer_text(a.get("error") or "unit not installed there (install its package first, then plan again)")
             elif o.kind == "stow-link" and a.get("ok") is not True:
                 o.status, o.reason = "blocked", peer_text(a.get("error", "stow check failed"))
+
+
+# --- GSettings (dconf) ---------------------------------------------------------------------
+
+
+def _plan_dconf(plan: Plan, item: Item, src: str, inv) -> None:
+    """Whole-directory "use X's": set the values that differ; resetting keys only the other
+    machine has is a removal (opt-in)."""
+    from .compare import dconf_dirs
+
+    path = item.title
+    keys = {s: dconf_dirs(inv[s]).get(path) for s in ("left", "right")}
+    expect = {"left": (item.left or {}).get("fp"), "right": (item.right or {}).get("fp")}
+    if item.state.startswith("only-") and keys[src] is None:
+        side = item.state.removeprefix("only-")
+        plan.ops.append(Op(item.key, side, "dconf-reset", f"reset {len(keys[side] or {})} GSettings value(s) in {path}",
+                           destructive=True, params={"path": path, "source": src, "expect": expect}))
+        return
+    dest = other(src)
+    s_keys, d_keys = keys[src] or {}, keys[dest] or {}
+    to_set = sorted(k for k in s_keys if d_keys.get(k) != s_keys[k])
+    to_reset = sorted(set(d_keys) - set(s_keys))
+    if to_set:
+        plan.ops.append(Op(item.key, dest, "dconf-write", f"set {_n(to_set)} in {path} ({', '.join(to_set[:4])}"
+                           f"{' …' if len(to_set) > 4 else ''})", params={"path": path, "source": src, "expect": expect}))
+    if to_reset:
+        plan.ops.append(Op(item.key, dest, "dconf-reset", f"reset {_n(to_reset)} in {path} ({', '.join(to_reset[:4])}"
+                           f"{' …' if len(to_reset) > 4 else ''})", destructive=True,
+                           params={"path": path, "source": src, "expect": expect}))
+
+
+def _n(keys: list[str]) -> str:
+    return f"{len(keys)} GSettings value{'s' if len(keys) != 1 else ''}"
+
+
+def _plan_dconf_keys(plan: Plan, by_key, decisions, side_of_key) -> None:
+    groups: dict[tuple[str, str], dict[str, str]] = {}
+    for key, d in decisions.items():
+        if "#" not in key or d.get("action") != "use":
+            continue
+        base, rest = key.split("#", 1)
+        item = by_key.get(base)
+        if item is None or item.area != "dconf" or (item.decision and item.decision.get("action") in ("use", "ignore")):
+            continue
+        src, k = side_of_key.get(d.get("source")), rest.partition("::")[2]
+        if src is None or not k:
+            continue
+        groups.setdefault((base, other(src)), {})[k] = d.get("fingerprint", "")
+    for (base, dest), keys in sorted(groups.items()):
+        item = by_key[base]
+        plan.ops.append(Op(base, dest, "dconf-write", f"set {_n(sorted(keys))} in {item.title} ({', '.join(sorted(keys)[:4])})",
+                           params={"path": item.title, "source": other(dest), "keys": keys}))
+
+
+def _probe_dconf(plan: Plan, machines: dict[str, Machine]) -> None:
+    for side in ("left", "right"):
+        ops = [o for o in plan.ops if o.target == side and o.status == "ready" and o.kind.startswith("dconf-")]
+        if not ops:
+            continue
+        try:
+            (a,) = machines[side].probe([{"kind": "dconf-check"}])
+        except Exception as exc:
+            a = {"error": str(exc)}
+        if not isinstance(a, dict) or a.get("ok") is not True:
+            why = a.get("error") if isinstance(a, dict) else None
+            for o in ops:
+                o.status, o.reason = "blocked", peer_text(why or "couldn't check dconf there")
 
 
 # --- stopping Stow ------------------------------------------------------------------------

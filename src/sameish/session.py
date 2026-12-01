@@ -34,7 +34,7 @@ STATE_SCHEMA = "sameish.decisions/0"
 @dataclass
 class Item:
     key: str
-    area: str  # "package", "home", "service", "stow", "flatpak", "bin"
+    area: str  # "package", "home", "service", "stow", "flatpak", "bin", "dconf"
     title: str
     state: str
     left: dict[str, Any] | None
@@ -100,6 +100,23 @@ def build_items(cmp: Comparison) -> list[Item]:
                 right={"linked": True} if side == "right" else None,
                 fingerprint=_fp("stow", mk[side], pkg),
             ))
+
+    for d in cmp.dconf_differing:
+        lf, rf = cmp.dconf_fps.get(d.id, (None, None))
+        items.append(Item(
+            key=f"dconf:{d.id}", area="dconf", title=d.id, state="differs",
+            left={"present": True, "fp": lf}, right={"present": True, "fp": rf},
+            detail={"changed": d.changed, "only_left": d.only_left, "only_right": d.only_right, "partial": False},
+            fingerprint=by_machine(lf, rf),
+        ))
+    for path, side in [(p, "left") for p in cmp.dconf_only_left] + [(p, "right") for p in cmp.dconf_only_right]:
+        lf, rf = cmp.dconf_fps.get(path, (None, None))
+        items.append(Item(
+            key=f"dconf:{path}", area="dconf", title=path, state=f"only-{side}",
+            left={"present": True, "fp": lf} if side == "left" else None,
+            right={"present": True, "fp": rf} if side == "right" else None,
+            fingerprint=by_machine(lf, rf),
+        ))
 
     for side, names in (("left", cmp.programs_only_left), ("right", cmp.programs_only_right)):
         for name in names:
@@ -305,7 +322,7 @@ def _side_value(item: Item, side: str) -> str | None:
     v = item.left if side == "left" else item.right
     if not v:
         return None
-    if item.area == "home":
+    if item.area in ("home", "dconf"):
         return v.get("fp")
     if item.area == "package":
         return "chosen" if "chosen" in v else None

@@ -242,3 +242,36 @@ def test_peer_unstow_request_cannot_copy_from_outside_the_package(tmp_path, monk
                 {"links": "not a list"}):
         res = serve_helper_request(json.dumps({**req, **bad}).encode())["result"]
         assert res["ok"] is False
+
+
+def test_dconf_changes_never_pass_through_a_shell_and_are_validated(monkeypatch):
+    """dconf values come from the other machine; they reach `dconf write` only as one argv element."""
+    import json
+
+    from sameish.machine import LocalMachine, serve_helper_request
+    from sameish.runner import CommandResult
+
+    calls = []
+
+    class Recorder:
+        def which(self, name):
+            return "/usr/bin/" + name
+
+        def run(self, argv):
+            calls.append(tuple(argv))
+            return CommandResult(tuple(argv), 0, "", "")
+
+    m = LocalMachine(runner=Recorder())
+    hostile = "'$(touch /tmp/pwned)'; rm -rf ~ #"
+    assert m.dconf_apply("/org/x/", {"k": hostile})["ok"]
+    assert calls == [("dconf", "write", "/org/x/k", hostile)]  # one argv element, as given
+    calls.clear()
+    for path, changes in (("/org/x/../", {"k": "1"}), ("/org/x", {"k": "1"}), ("org/x/", {"k": "1"}),
+                          ("/org/x/", {"k/../../y": "1"}), ("/org/x/", {"--help": "1"}),
+                          ("/org/x/", {"k": "1\nmalicious=2"}), ("/org/x/", {"k": "\x1b[2J"}),
+                          ("/org/x/", ["k"])):
+        assert m.dconf_apply(path, changes)["ok"] is False, (path, changes)
+    assert calls == []
+    monkeypatch.setattr(LocalMachine, "__init__", lambda self, *a, **k: setattr(self, "runner", Recorder()))
+    res = serve_helper_request(json.dumps({"op": "dconf_apply", "path": "/a/../", "changes": {"k": "1"}}).encode())
+    assert res["result"]["ok"] is False and calls == []

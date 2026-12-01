@@ -155,6 +155,12 @@ def render(inv: Inventory, show_all: bool = False, width: int | None = None) -> 
         body.append("  Remotes: " + ", ".join(f"{n} ({', '.join(sorted(i))})" for n, i in sorted(remotes.items())))
     section(f"Flatpak apps ({len(apps)})", body)
 
+    dirs = [r for r in rs if r.kind == "dconf-dir"]
+    if dirs:
+        w2 = min(max(len(r.id) for r in dirs), 56)
+        section(f"GSettings values you set (dconf, {len(dirs)} director{'ies' if len(dirs) != 1 else 'y'})",
+                [f"  {r.id:<{w2}}  {len(r.attrs.get('keys', {}))} value(s)" for r in dirs])
+
     if show_all and installer_pkgs:
         steps: dict[int, list[Resource]] = {}
         for r in installer_pkgs:
@@ -383,7 +389,7 @@ def render_session(cmp, items, show_all: bool = False, width: int | None = None)
             parts = []
             if d["changed"]:
                 parts.append("content differs" if d["changed"] == [""] else
-                             f"{len(d['changed'])} file{'s' if len(d['changed']) != 1 else ''} differ")
+                             f"{len(d['changed'])} file{'s differ' if len(d['changed']) != 1 else ' differs'}")
             if d["only_left"]:
                 parts.append(f"{len(d['only_left'])} only on {L}")
             if d["only_right"]:
@@ -399,6 +405,23 @@ def render_session(cmp, items, show_all: bool = False, width: int | None = None)
     section("Home settings", body)
     if cmp.home_same:
         out.append(f"  Same on both: {cmp.home_same}")
+
+    dc = [i for i in visible if i.area == "dconf"]
+    body = []
+    diff = [i for i in dc if i.state == "differs"]
+    if diff:
+        body.append(f"  Differ ({len(diff)}):")
+        for i in diff:
+            d = i.detail
+            parts = [f"{len(d['changed'])} value{'s differ' if len(d['changed']) != 1 else ' differs'}"] if d["changed"] else []
+            parts += [f"{len(d[k])} only on {side_name[k[5:]]}" for k in ("only_left", "only_right") if d[k]]
+            body.append(f"    {i.title}  {'; '.join(parts)}{mark(i)}")
+    for side in ("left", "right"):
+        g = [i for i in dc if i.state == f"only-{side}"]
+        if g:
+            body.append(f"  Set only on {side_name[side]} ({len(g)}):")
+            body.extend(f"    {i.title}{mark(i)}" for i in g)
+    section("GSettings (dconf)", body)
 
     for area, title, prefix in (("flatpak", "Flatpak apps installed", "only-"),
                                 ("bin", "Programs in ~/.local/bin (compared by name)", "only-"),

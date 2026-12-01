@@ -87,7 +87,7 @@ class App:
                 "left": self.cmp.left, "right": self.cmp.right,
                 "items": [dict(i.to_dict(), sub_decisions=subs.get(i.key, 0)) for i in self.items],
                 "same": {"home": self.cmp.home_same, "packages": self.cmp.packages_both,
-                         "flatpak": self.cmp.flatpak_both},
+                         "flatpak": self.cmp.flatpak_both, "dconf": self.cmp.dconf_same},
                 "stow": stow_summary(self.cmp),
                 "unstow": [{"key": k, "side": "left" if d.get("machine") == self.cmp.left["machine_key"] else "right",
                             "package": d.get("package")} for k, d in self.store.unstow_decisions()],
@@ -111,14 +111,39 @@ class App:
                 {"id": ident, "error": "content is not available from a saved inventory"}
         return self.content_cache[cache_key]
 
+    def _dconf_content(self, side: str, path: str) -> dict[str, Any]:
+        """A dconf directory's values, shaped like a key=value settings file and redacted the same way."""
+        from ..content import redact
+        from ..providers import dconf
+
+        cache_key = (side, "dconf:" + path)
+        if cache_key not in self.content_cache:
+            machine = self.machines.get(side)
+            if machine is None:
+                out = {"id": path, "error": "values are not available from a saved inventory"}
+            else:
+                try:
+                    (a,) = machine.probe([{"kind": "dconf-read", "path": path}])
+                except Exception as exc:
+                    a = {"ok": False, "error": str(exc)}
+                vals = a.get("values") if isinstance(a, dict) and a.get("ok") is True else None
+                if isinstance(vals, dict) and all(dconf.valid_key(k) and dconf.valid_value(v) for k, v in vals.items()):
+                    out = {"id": path, "exists": True, "partial": False,
+                           "files": {"": {"kind": "text", "text": redact(dconf.as_text(vals))}}}
+                else:
+                    out = {"id": path, "error": (a.get("error") if isinstance(a, dict) else None) or "unexpected answer"}
+            self.content_cache[cache_key] = out
+        return self.content_cache[cache_key]
+
     def detail(self, key: str) -> dict[str, Any]:
         item = self.by_key.get(key)
         if item is None:
             raise KeyError(key)
         out: dict[str, Any] = {"item": item.to_dict()}
-        if item.area == "home":
-            left = self._content("left", item.title) if item.left else None
-            right = self._content("right", item.title) if item.right else None
+        if item.area in ("home", "dconf"):
+            read = self._content if item.area == "home" else self._dconf_content
+            left = read("left", item.title) if item.left else None
+            right = read("right", item.title) if item.right else None
             errors = [c["error"] for c in (left, right) if c and c.get("error")]
             out["errors"] = errors
             files = compare_setting(None if left and left.get("error") else left,
