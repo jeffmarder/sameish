@@ -270,18 +270,32 @@ function renderSidebar() {
   nav.push(h("h4", {}, "Areas"));
   for (const [a, label] of AREAS) {
     const count = items.filter((i) => inArea(i, a) && (S.view === "any" || i.view === S.view)).length;
-    nav.push(h("button", { class: "navitem" + (S.area === a ? " active" : ""), onclick: () => { S.area = a; render(); } },
+    // The Stow area lists only packages linked on one machine; its panel shows every linked package.
+    const pick = a === "stow" ? openStowPanel : () => { S.area = a; render(); };
+    nav.push(h("button", { class: "navitem" + (S.area === a ? " active" : ""), onclick: pick },
       h("span", {}, label), h("span", { class: "count" }, count)));
   }
   $("sidebar").replaceChildren(...nav);
 }
 
+function stowSummary() {
+  if (S.area !== "stow") return null;
+  const st = S.session.stow || {};
+  const sides = ["left", "right"].map((side) => {
+    const pkgs = (st[side] || {}).packages || [];
+    return h("div", {}, h("span", { class: `dot ${side}` }), " ", h("b", {}, sideName(side)), ": ",
+      pkgs.length ? pkgs.join(", ") : h("span", { class: "sub" }, "none"));
+  });
+  return h("div", { class: "stowsummary" }, h("div", { class: "sub" }, "Linked Stow packages"), ...sides,
+    h("button", { class: "ghost", onclick: openStowPanel }, "Stop using Stow…"));
+}
+
 function renderList() {
   const items = visibleItems();
   if (!items.length) {
-    $("list").replaceChildren(h("div", { class: "empty" },
+    $("list").replaceChildren(...[stowSummary(), h("div", { class: "empty" },
       S.view === "open" ? "Nothing left to review here. " : "No items.",
-      S.view === "open" ? h("div", {}, "≈") : null));
+      S.view === "open" ? h("div", {}, "≈") : null)].filter(Boolean));
     renderBulk();
     return;
   }
@@ -294,7 +308,7 @@ function renderList() {
     if (!groups.has(g)) groups.set(g, { rank: (i.detail.drift ? -1000 : 0) + AREA_RANK[areaOf(i)] * 100 + rank, items: [] });
     groups.get(g).items.push(i);
   }
-  const out = [];
+  const out = [stowSummary()].filter(Boolean);
   const ordered = [...groups.entries()].sort((a, b) => a[1].rank - b[1].rank);
   for (const [label, { items: group }] of ordered) {
     const all = group.every((i) => S.checked.has(i.key));

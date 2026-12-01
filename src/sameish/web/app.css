@@ -341,3 +341,6 @@ button.primary[disabled] { opacity: .35; }
 .stowpanel h3 { margin: 0 0 8px; font-size: 14px; }
 .stowpanel h3 .sub { font-weight: 400; color: var(--muted); }
 .stowpanel .stowpkg { margin: 6px 0 6px 16px; }
+.stowsummary { padding: 10px 14px; border-bottom: 1px solid var(--line-2); font-size: 13px; line-height: 1.7; }
+.stowsummary .sub { color: var(--muted); }
+.stowsummary button { margin-top: 6px; font-size: 13px; padding: 4px 10px; }
