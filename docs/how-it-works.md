@@ -92,6 +92,11 @@ directories.
     `~/.local/bin/x -> ~/.local/share/x/versions/…`) are compared by name only, so a
     newer version isn't a difference. Sameish can't tell how a program was installed,
     so it never copies or removes one; the plan says so.
+- **Flatpak permission overrides** (`flatpak override --user`, kept in
+  `~/.local/share/flatpak/overrides/`): one item per app (and `global`). Each is a
+  keyfile, compared and copied key by key like any INI setting. System-wide overrides
+  (`/var/lib/flatpak/overrides`) need root to change and are not inspected; neither is
+  a user directory moved with `FLATPAK_USER_DIR`.
 - **Flatpak apps** (runs on any distro): `flatpak list --app` and `flatpak remotes`
   for the user and system installations. Runtimes are left out, like package
   dependencies. Each app records its remote, that remote's URL, its branch and
@@ -285,7 +290,7 @@ time:
   is unclassified. `~/.local` (apart from `~/.local/bin`), Flatpak app data
   (`~/.var/app`) and GSettings/dconf values are not inspected.
 - Not yet inspected: systemd runtime state/presets/masks, hardware/environment facts,
-  software installed by other tools (cargo, pipx, npm, uv tool, mise), Flatpak
-  permission overrides (`flatpak override`).
+  software installed by other tools (cargo, pipx, npm, uv tool, mise), system-wide
+  Flatpak overrides.
 - Account and group changes (`/etc/passwd`, `/etc/group`) are hidden as machine-specific
   until there is a proper model for them.

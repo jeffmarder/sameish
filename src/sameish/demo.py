@@ -122,6 +122,8 @@ HOME_FILES: dict[str, dict[str, str]] = {
         ".config/nvim/init.lua": "vim.opt.number = true\nvim.opt.relativenumber = true\nvim.opt.expandtab = true\n"
                                  "vim.opt.shiftwidth = 2\nvim.g.mapleader = ' '\n",
         ".dotfiles/alacritty/.config/alacritty/alacritty.toml": "[font]\nsize = 12.5\n\n[window]\nopacity = 0.9\npadding = { x = 8, y = 8 }\n",
+        ".local/share/flatpak/overrides/org.gimp.GIMP": "[Context]\nfilesystems=~/Pictures;xdg-download;\n",
+        ".local/share/flatpak/overrides/global": "[Context]\nfilesystems=xdg-config/gtk-4.0:ro;\n",
     },
     "desktop": {
         ".gitconfig": "[user]\n\tname = Demo User\n\temail = demo@example.invalid\n[init]\n\tdefaultBranch = main\n",
@@ -139,6 +141,7 @@ HOME_FILES: dict[str, dict[str, str]] = {
                                   "proc_sorting = \"memory\"\nproc_tree = False\n",
         ".config/starship.toml": "add_newline = false\n\n[character]\nsuccess_symbol = \"[➜](bold green)\"\n",
         ".config/alacritty/alacritty.toml": "[font]\nsize = 11\n\n[window]\nopacity = 1.0\n",
+        ".local/share/flatpak/overrides/org.gimp.GIMP": "[Context]\nfilesystems=~/Pictures;\nshared=network;\n",
     },
 }
 # ~/.local/bin: scripts (text) are compared like settings; programs by name only.

@@ -25,7 +25,8 @@ function h(tag, attrs, ...kids) {
 const $ = (id) => document.getElementById(id);
 const L = () => S.session.left.hostname;
 const R = () => S.session.right.hostname;
-const shortTitle = (t) => t.replace(/^~\/\.config\//, "");
+const shortTitle = (t) => t.replace(/^~\/(\.config|\.local\/bin|\.local\/share\/flatpak\/overrides)\//, "");
+const OVERRIDES = "~/.local/share/flatpak/overrides/";
 const sideName = (side) => (side === "left" ? L() : R());
 const other = (side) => (side === "left" ? "right" : "left");
 
@@ -113,6 +114,8 @@ function groupInfo(item) {
     if (s.startsWith("possible-on-")) return ["Possibly the same software", 5];
     if (s.startsWith("dependency-on-")) return ["Installed on both, chosen on one", 9];
   }
+  if (item.area === "home" && areaOf(item) === "flatpak")
+    return s === "differs" ? ["Permission overrides that differ", 2] : [`Permission overrides only on ${sideName(side)}`, 3];
   if (item.area === "home" && areaOf(item) === "bin") return s === "differs" ? ["Scripts that differ", 1] : [`Scripts only on ${sideName(side)}`, 2];
   if (item.area === "home") {
     if (s === "differs") return ["Different on each machine", 1];
@@ -128,13 +131,22 @@ function groupInfo(item) {
 const AREA_LABEL = { package: "Packages", flatpak: "Flatpak apps", bin: "Programs", home: "Settings", service: "Services", stow: "Stow links" };
 
 // Scripts in ~/.local/bin are home items (compared and copied like settings) but listed with programs.
+// Flatpak permission overrides are home items too, listed with Flatpak apps.
 function areaOf(item) {
-  return item.area === "home" && item.title.startsWith("~/.local/bin/") ? "bin" : item.area;
+  if (item.area !== "home") return item.area;
+  if (item.title.startsWith("~/.local/bin/")) return "bin";
+  if (item.title.startsWith(OVERRIDES)) return "flatpak";
+  return "home";
 }
 
 // Where a Flatpak app is installed on one machine: "Bottles · flathub", plus "for your user" if so.
 function flatpakInstalls(item, side) {
   return ((item[side] || {}).installed) || [];
+}
+
+function overrideApp(item) {
+  const name = item.title.slice(OVERRIDES.length);
+  return name === "global" ? "all apps" : name;
 }
 
 function flatpakWhere(e) {
@@ -387,6 +399,8 @@ function statement(item) {
   const s = item.state, side = sideOf(item);
   const d = item.detail || {};
   switch (true) {
+    case s === "differs" && areaOf(item) === "flatpak": return `The Flatpak permission override for ${overrideApp(item)} differs between the machines.`;
+    case areaOf(item) === "flatpak" && item.area === "home": return `Only ${sideName(side)} has a Flatpak permission override for ${overrideApp(item)}.`;
     case s === "differs": return `This ${areaOf(item) === "bin" ? "script" : "setting"} exists on both machines with different content.`;
     case areaOf(item) === "bin" && item.area === "home": return `This script exists only on ${sideName(side)}.`;
     case item.area === "home": return `This setting exists only on ${sideName(side)}.`;

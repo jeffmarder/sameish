@@ -29,6 +29,7 @@ DIR_COUNT_LIMIT = 10_000
 DIGEST_FILE_LIMIT = 500  # per directory
 DIGEST_SIZE_LIMIT = 1_000_000  # bytes; larger files are compared by size only
 LOCAL_BIN = ".local/bin"
+FLATPAK_OVERRIDES = ".local/share/flatpak/overrides"
 SCRIPT_PEEK = 8192  # bytes read to tell a script ("#!", text) from a program
 
 # Presence of any of these inside a directory marks a browser/Electron profile:
@@ -131,6 +132,9 @@ HOME_RULES: tuple[Rule, ...] = (
     # Your own programs and scripts: direct entries only (first match wins, so nesting is refused first).
     Rule("~/.local/bin/*/*", C.GENERATED, "below the first level of ~/.local/bin (not scanned)"),
     Rule("~/.local/bin/*", C.CANDIDATE, "your programs and scripts"),
+    # Flatpak permission overrides (`flatpak override --user`): one keyfile per app, plus "global".
+    Rule("~/.local/share/flatpak/overrides/*/*", C.GENERATED, "below the Flatpak overrides directory"),
+    Rule("~/.local/share/flatpak/overrides/*", C.SELECTED, "Flatpak permission override"),
     Rule("~/.local/", C.GENERATED, "application data (not scanned yet)"),
     Rule("~/.var/", C.GENERATED, "Flatpak application data"),
     Rule("~/.steam/", C.GENERATED, "Steam installation"),
@@ -388,6 +392,7 @@ def scan_home(home: Path, root: Path = Path("/"), config_home: Path | None = Non
     for entry in cfg_entries:
         visit(Path(entry.path), in_config=True)
     _scan_local_bin(scan, ctx, counts)
+    _scan_flatpak_overrides(scan, ctx, counts)
 
     for r in scan.resources:
         if r.attrs.get("stow_dir"):
@@ -407,8 +412,8 @@ def scan_home(home: Path, root: Path = Path("/"), config_home: Path | None = Non
             if unlinked:
                 r.evidence.append(f"packages not linked here: {', '.join(unlinked)}")
     scan.coverage.notes.append(
-        "home: top-level dot entries, the first level of the config directory and the entries of "
-        "~/.local/bin only; other files are not listed"
+        "home: top-level dot entries, the first level of the config directory, the entries of "
+        "~/.local/bin and Flatpak permission overrides only; other files are not listed"
     )
     return scan
 
@@ -448,13 +453,7 @@ def _scan_local_bin(scan: HomeScan, ctx: _Ctx, counts: dict[str, int]) -> None:
         if rule is None or rule.classification != C.CANDIDATE:
             continue  # backups, logs, nested paths: excluded by rule
         if stat.S_ISLNK(st.st_mode):
-            managed = _managed(ctx, path, os.readlink(path))
-            if managed:  # a Stow link: compared by its source, like any Stow-managed setting
-                counts["managed_links"] += 1
-                scan.resources.append(managed)
-                found = stow_target(ctx.home, path)
-                if found:
-                    _comparable_managed(scan, ctx, ident, found)
+            if _stow_entry(scan, ctx, path, ident, counts):
                 continue
             counts["local_bin_programs"] += 1
             scan.resources.append(_res("program", ident, C.CANDIDATE, "link",
@@ -472,6 +471,54 @@ def _scan_local_bin(scan: HomeScan, ctx: _Ctx, counts: dict[str, int]) -> None:
             scan.resources.append(_res("program", ident, C.CANDIDATE, "binary",
                                        ["program in ~/.local/bin, installed by hand; compared by name"],
                                        size=st.st_size, modified=mtime_iso(st.st_mtime)))
+
+
+def _stow_entry(scan: HomeScan, ctx: _Ctx, path: Path, ident: str, counts: dict[str, int]) -> bool:
+    """A Stow link: recorded, and compared by its source like any Stow-managed setting."""
+    managed = _managed(ctx, path, os.readlink(path))
+    if not managed:
+        return False
+    counts["managed_links"] += 1
+    scan.resources.append(managed)
+    found = stow_target(ctx.home, path)
+    if found:
+        _comparable_managed(scan, ctx, ident, found)
+    return True
+
+
+def _scan_flatpak_overrides(scan: HomeScan, ctx: _Ctx, counts: dict[str, int]) -> None:
+    """Per-app permission overrides you set with `flatpak override --user`: each one is a choice
+    (no override means the app's defaults), compared key by key like any INI file."""
+    d = ctx.home / FLATPAK_OVERRIDES
+    try:
+        if not stat.S_ISDIR(os.lstat(d).st_mode):
+            return
+        entries = sorted(os.scandir(d), key=lambda e: e.name)
+    except OSError:
+        return
+    counts.setdefault("flatpak_overrides", 0)
+    for entry in entries:
+        path = Path(entry.path)
+        ident = ctx.tilde(path)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        rule = classify(ident, stat.S_ISDIR(st.st_mode), HOME_RULES)
+        if rule is None or rule.classification != C.SELECTED:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            _stow_entry(scan, ctx, path, ident, counts)
+            continue
+        if not stat.S_ISREG(st.st_mode) or st.st_size > DIGEST_SIZE_LIMIT:
+            continue
+        counts["flatpak_overrides"] += 1
+        attrs = {"size": st.st_size, "modified": mtime_iso(st.st_mtime)}
+        with contextlib.suppress(OSError):
+            attrs["fingerprint"] = fingerprint_file(path, st)
+        what = "all apps" if entry.name == "global" else entry.name
+        scan.resources.append(_res("config-file", ident, C.SELECTED, "flatpak-override",
+                                   [f"Flatpak permission override for {what} (flatpak override --user)"], **attrs))
 
 
 def _untilde(ctx: _Ctx, ident: str) -> Path:

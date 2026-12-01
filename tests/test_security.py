@@ -206,3 +206,15 @@ def test_peer_cannot_write_below_or_over_local_bin(tmp_path):
     (r,) = write_files([{"id": "~/.local/bin/ok", "rel": "", "action": "write", "data": DATA, "expect": None,
                          "mode": 0o4777}], home, tmp_path / "b")
     assert r["ok"] and stat.S_IMODE(os.stat(home / ".local/bin/ok").st_mode) == 0o755  # no setuid
+
+
+def test_peer_cannot_write_below_or_over_flatpak_overrides(tmp_path):
+    home = tmp_path / "home"
+    ov = home / ".local" / "share" / "flatpak" / "overrides"
+    ov.mkdir(parents=True)
+    for ident, rel in (("~/.local/share/flatpak/overrides/a/b", ""), ("~/.local/share/flatpak/overrides", "x"),
+                       ("~/.local/share/flatpak", "overrides/x"), ("~/.local/share/flatpak/repo/config", "")):
+        (r,) = write_files([{"id": ident, "rel": rel, "action": "write", "data": DATA, "expect": None}],
+                           home, tmp_path / "b")
+        assert not r["ok"], ident
+    assert list(ov.iterdir()) == []

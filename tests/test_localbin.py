@@ -102,3 +102,52 @@ def test_peer_program_records_must_be_direct_entries_of_local_bin(ident):
            "resources": [{"kind": "program", "id": ident, "scope": "user", "attrs": {}}]}
     with pytest.raises(InventoryError):
         validate(inv, "peer")
+
+
+# --- Flatpak permission overrides -------------------------------------------------------------
+
+
+def test_flatpak_overrides_are_per_app_settings(tmp_path):
+    home = tmp_path / "home"
+    (home / ".config").mkdir(parents=True)
+    ov = home / ".local" / "share" / "flatpak" / "overrides"
+    ov.mkdir(parents=True)
+    (ov / "org.gimp.GIMP").write_text("[Context]\nfilesystems=~/Pictures;\n")
+    (ov / "global").write_text("[Context]\nshared=network;\n")
+    (ov / "nested").mkdir()
+    (ov / "nested" / "x").write_text("[Context]\n")
+    scan = scan_home(home, tmp_path / "root")
+    found = {r.id.rsplit("/", 1)[1]: r for r in scan.resources if "flatpak/overrides/" in r.id}
+    assert set(found) == {"org.gimp.GIMP", "global"}
+    assert found["org.gimp.GIMP"].kind == "config-file" and found["org.gimp.GIMP"].classification == "selected"
+    assert scan.coverage.counts["flatpak_overrides"] == 2
+
+
+def test_a_flatpak_override_is_patched_key_by_key(tmp_path, monkeypatch):
+    from sameish.apply import apply_plan
+    from sameish.plan import build_plan
+    from test_apply import make_machine, session
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    world = {"left": make_machine(tmp_path, "laptop"), "right": make_machine(tmp_path, "desktop"), "tmp": tmp_path}
+    rel = ".local/share/flatpak/overrides/org.gimp.GIMP"
+    for side, text in (("left", "[Context]\nfilesystems=~/Pictures;xdg-download;\nshared=network;\n"),
+                       ("right", "[Context]\nfilesystems=~/Pictures;\nshared=network;\n[Environment]\nX=1\n")):
+        f = world[side][1] / rel
+        f.parent.mkdir(parents=True)
+        f.write_text(text)
+    cmp, items, store, inv, machines = session(world)
+    item = next(i for i in items if i.key == f"home:~/{rel}")
+    assert item.state == "differs"
+    # Take only the laptop's filesystems=; the desktop keeps its [Environment] entry.
+    from sameish.web.server import _fp
+    mk = (cmp.left["machine_key"], cmp.right["machine_key"])
+    key = f"home:~/{rel}#::[Context] filesystems"
+    store.data["decisions"][key] = {"action": "use", "source": mk[0],
+                                    "fingerprint": _fp({mk[0]: "~/Pictures;xdg-download;", mk[1]: "~/Pictures;"})}
+    plan = build_plan(cmp, items, store.decisions, inv, machines)
+    (op,) = plan.ops
+    assert op.kind == "keys-patch" and op.status == "ready"
+    apply_plan(plan, machines, echo=lambda s: None)
+    assert (world["right"][1] / rel).read_text() == \
+        "[Context]\nfilesystems=~/Pictures;xdg-download;\nshared=network;\n[Environment]\nX=1\n"
