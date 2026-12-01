@@ -366,7 +366,8 @@ def make_handler(app: App, token: str, port_ref: list[int], launch: Launch | Non
             body = ("<!doctype html><meta charset=utf-8><title>sameish</title>"
                     "<p style='font:15px system-ui;margin:2em'>Opening sameish… "
                     "<a href='/'>continue</a></p>"
-                    f"<script nonce='{nonce}'>location.replace('/')</script>").encode()
+                    # Keep a deep link's fragment (#item=…, #plan); "/" + "#…" can't leave this origin.
+                    f"<script nonce='{nonce}'>location.replace('/' + location.hash)</script>").encode()
             self.send_response(HTTPStatus.OK)
             self.send_header("Set-Cookie", f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/")
             self.send_header("Content-Type", "text/html; charset=utf-8")
