@@ -375,7 +375,7 @@ def _plan_or_apply(args) -> int:
         return 0
     outcomes = apply_plan(plan, machines, allow_removals=args.allow_removals)
     from .apply import after_apply
-    after_apply(outcomes, store)
+    after_apply(outcomes, store, plan)
     ok = sum(1 for o in outcomes if o.ok)
     failed = [o for o in outcomes if not o.ok]
     print(f"\n{ok} done, {len(failed)} failed." + (" Run `sameish compare` to see where things stand." if outcomes else ""))

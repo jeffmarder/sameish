@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -158,3 +159,43 @@ def apply_file_provenance(resources: list[Resource], history: History, root: Pat
         "or a daemon writing its own state, can be misattributed",
     ]
     return Coverage("file-history", counts, notes)
+
+
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+MAX_EVENTS = 400  # most recent package events kept in an inventory
+MAX_EVENT_NAMES = 40
+
+
+def package_events(history: History) -> dict:
+    """What the user did with packages on the live system, newest last: the raw material of the diary.
+
+    An install event names the packages a command asked for and actually installed (not upgrades,
+    reinstalls or dependencies); a removal names what was asked to be removed. Installer runs are left out:
+    they are the starting point, not something the user did later."""
+    from .machine import SAFE_NAME
+
+    events = []
+    for c in history.commands:
+        # Old pacman logs (before 2019) have no time zone: such times can't be placed on a timeline.
+        if c.installer or c.start.tzinfo is None:
+            continue
+        if c.operation == "remove":
+            gone = set(c.removed)
+            names = [n for n in c.targets if n in gone] or list(c.removed)
+            action, total = "remove", len(c.removed)
+        elif c.requests and c.operation in ("sync", "upgrade"):
+            new = set(c.installed)
+            names = [n for n in dict.fromkeys(c.targets) if n in new]
+            action, total = "install", len(c.installed)
+        else:
+            continue
+        # Only plain package names: an odd entry must never make the inventory fail validation.
+        names = [n for n in names if len(n) <= 200 and SAFE_NAME.match(n)]
+        if not names:
+            continue
+        command = c.short(120)
+        events.append({"at": c.start.isoformat(), "action": action, "names": names[:MAX_EVENT_NAMES],
+                       "others": max(0, total - len(names)), "command": "" if _CONTROL.search(command) else command})
+    first = history.first_entry
+    return {"begins": first.isoformat() if first is not None and first.tzinfo is not None else None,
+            "events": events[-MAX_EVENTS:]}

@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, urlparse
 from ..availability import enrich
 from ..compare import compare
 from ..equivalence import Equivalences, family_of
+from ..overview import diary, meter
 from ..content import REDACTED, compare_setting
 from ..session import (
     DecisionStore, Item, annotate_drift, apply_decisions, build_items, record_agreement, save_last_session,
@@ -92,7 +93,13 @@ class App:
                 "unstow": [{"key": k, "side": "left" if d.get("machine") == self.cmp.left["machine_key"] else "right",
                             "package": d.get("package")} for k, d in self.store.unstow_decisions()],
                 "notes": self.cmp.notes,
+                "meter": meter(self.cmp, self.items),
             }
+
+    def overview(self) -> dict[str, Any]:
+        with self.lock:
+            return {"meter": meter(self.cmp, self.items),
+                    "diary": diary(self.inv, self.cmp, self.items, self.store.data)}
 
     def _sub_decision_counts(self) -> dict[str, int]:
         counts: dict[str, int] = {}
@@ -235,7 +242,7 @@ class App:
                 outcomes = apply_plan(plan, self.machines, allow_removals=allow_removals, echo=job["log"].append)
                 from ..apply import after_apply
                 with self.lock:
-                    after_apply(outcomes, self.store)
+                    after_apply(outcomes, self.store, plan)
                 job["done"] = sum(1 for o in outcomes if o.ok)
                 job["failed"] = sum(1 for o in outcomes if not o.ok)
                 job["log"].append("Inspecting both machines again…")
@@ -475,6 +482,8 @@ def make_handler(app: App, token: str, port_ref: list[int], launch: Launch | Non
                     return self._send(HTTPStatus.OK, render_page(nonce), "text/html; charset=utf-8", nonce)
                 if url.path == "/api/session":
                     return self._json(HTTPStatus.OK, app.session())
+                if url.path == "/api/overview":
+                    return self._json(HTTPStatus.OK, app.overview())
                 if url.path == "/api/item":
                     return self._json(HTTPStatus.OK, app.detail((query.get("key") or [""])[0]))
                 if url.path == "/api/plan":

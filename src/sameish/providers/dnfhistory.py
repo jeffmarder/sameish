@@ -24,6 +24,9 @@ from typing import Any
 from .pacmanlog import SESSION_TAIL, Command, History
 
 USER_REASONS = {"User", "External User"}
+# dnf5's name for a removal is "Remove"; "Removed" is accepted too (not verified against every release).
+REMOVE_ACTIONS = {"Remove", "Removed"}
+REMOVE_VERBS = {"remove", "erase", "rm", "autoremove"}
 REQUEST_ACTIONS = {"Install", "Reinstall", "Reason Change", "Upgrade", "Downgrade"}
 _INSTALLER_HINTS = re.compile(r"(--installroot|--config[ =]|^anaconda|kiwi|livemedia|lorax|osbuild)")
 
@@ -85,6 +88,8 @@ def parse_history(text: str) -> tuple[History, dict[str, str]]:
         leading = leading and installer
         targets: list[str] = []
         installed: list[str] = []
+        removed: list[str] = []
+        removed_by_user: list[str] = []
         desc = (tx.get("description") or "").strip()
         # Upgrades also install with reason "User" (e.g. kernels); only commands that ask for
         # packages count as requests. Installer transactions keep their targets for grouping.
@@ -96,10 +101,18 @@ def parse_history(text: str) -> tuple[History, dict[str, str]]:
             action, reason = pkg.get("action"), pkg.get("reason")
             if action == "Install":
                 installed.append(name)
+            if action in REMOVE_ACTIONS:
+                removed.append(name)
+                if reason in USER_REASONS:
+                    removed_by_user.append(name)
             if requests and action in REQUEST_ACTIONS and reason in USER_REASONS and action != "Upgrade":
                 targets.append(name)
             if action in ("Install", "Upgrade", "Reinstall", "Downgrade") and isinstance(pkg.get("repository"), str):
                 repos[name] = pkg["repository"]
+        removal = not installer and command_verb(desc) in REMOVE_VERBS
+        if removal:
+            # What the user asked to remove: packages they had chosen, not the dependencies that went with them.
+            targets = removed_by_user or removed
         commands.append(
             Command(
                 index=len(commands),
@@ -107,10 +120,11 @@ def parse_history(text: str) -> tuple[History, dict[str, str]]:
                 end=end or start,
                 raw=desc or f"transaction {tx['id']}",
                 installer=installer,
-                operation="sync",
+                operation="remove" if removal else "sync",
                 asexplicit=False,
                 targets=targets,
                 installed=installed,
+                removed=removed,
                 requests=requests,
             )
         )

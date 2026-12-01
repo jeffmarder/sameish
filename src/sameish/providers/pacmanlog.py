@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 _LINE = re.compile(r"^\[([^\]]+)\] \[([A-Z]+(?:-[A-Z]+)?)\] (.*)$")
-_INSTALLED = re.compile(r"^(installed|reinstalled|upgraded|downgraded) (\S+) \(")
+_INSTALLED = re.compile(r"^(installed|reinstalled|upgraded|downgraded|removed) (\S+) \(")
 _PKGFILE = re.compile(r"^(.+)-[^-]+-[^-]+-[^-]+\.pkg\.tar(?:\.\w+)?$")
 
 # pacman options that consume the following argument.
@@ -52,6 +52,7 @@ class Command:
     asexplicit: bool
     targets: list[str] = field(default_factory=list)
     installed: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)  # every package the command removed
     requests: bool = True  # False for commands that never ask for packages (e.g. `dnf upgrade`)
 
     def short(self, limit: int = 80) -> str:
@@ -111,7 +112,7 @@ def parse_command(raw: str) -> tuple[bool, str, bool, list[str]]:
             m = _PKGFILE.match(base)
             if m:
                 names.append(m.group(1))
-        elif op in ("sync", "database"):
+        elif op in ("sync", "database", "remove"):
             names.append(t.rsplit("/", 1)[-1])  # strip "repo/" prefix
     return installer, op, asexplicit, names
 
@@ -217,4 +218,6 @@ def parse_log(text: str) -> History:
             im = _INSTALLED.match(message)
             if im and im.group(1) == "installed":
                 current.installed.append(im.group(2))
+            elif im and im.group(1) == "removed":
+                current.removed.append(im.group(2))
     return History(commands, first_entry)

@@ -48,9 +48,16 @@ repo with GNU Stow, [chezmoi](https://www.chezmoi.io/), Ansible, or
 
 Or you can keep your machines same-ish.
 
-![Sameish showing what drifted between a laptop and a desktop](docs/screenshots/overview.png)
+![Sameish showing how same-ish a laptop and a desktop are](docs/screenshots/overview.png)
 
 ## What it looks like
+
+**What happened, without having kept notes.** Sameish reads what each machine already
+remembers: the package manager's history back to installation, and when each setting last
+changed. You get a diary of both machines side by side, and every entry says where it
+stands now. Nothing had to be installed or running beforehand.
+
+![A two-lane diary of what was installed, removed and changed on each machine](docs/screenshots/diary.png)
 
 **Drift since you last synced.** Sameish remembers what both machines last agreed on, so it
 can tell you *which* machine changed something and suggest carrying the change over.

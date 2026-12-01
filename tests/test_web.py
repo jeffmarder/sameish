@@ -44,6 +44,12 @@ def call(url, body=None, token=TOKEN, ctype="application/json", host=None):
         return e.code, e.read()
 
 
+def test_overview(server):
+    status, body = call(f"{server}/api/overview")
+    data = json.loads(body)
+    assert status == 200 and data["meter"]["total"]["counted"] > 0 and isinstance(data["diary"]["events"], list)
+
+
 def test_page_and_session(server):
     status, body = call(f"{server}/")
     assert status == 200 and b"sameish" in body and b"/*JS*/" not in body
@@ -122,6 +128,7 @@ def launch_server(tmp_path, monkeypatch):
 
 def test_requires_token_and_local_host(server):
     assert call(f"{server}/api/session", token=None)[0] == 403
+    assert call(f"{server}/api/overview", token=None)[0] == 403
     assert call(f"{server}/api/session", token="wrong")[0] == 403
     assert call(f"{server}/api/session", host="evil.example:80")[0] == 403
 

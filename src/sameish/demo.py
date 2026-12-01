@@ -9,12 +9,41 @@ import hashlib
 import os
 import shlex
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from .inspection import inspect
 from .machine import LocalMachine
 from .runner import CommandResult, FixtureRunner
+
+# Software both machines have under the same name: most of a real pair of machines looks like this.
+SHARED: dict[str, tuple[str, str, list[str], list[str]]] = {
+    'curl': ('command line tool for transferring data with URL syntax', 'https://curl.se/', ['curl'], []),
+    'wget': ('Network utility to retrieve files from the web', 'https://www.gnu.org/software/wget/', ['wget'], []),
+    'jq': ('Command-line JSON processor', 'https://jqlang.github.io/jq/', ['jq'], []),
+    'rsync': ('A fast and versatile file copying tool', 'https://rsync.samba.org/', ['rsync'], []),
+    'unzip': ('For extracting and viewing files in .zip archives', 'https://infozip.sourceforge.net/', ['unzip'], []),
+    'tree': ('A directory listing program', 'https://oldmanprogrammer.net/source.php?dir=projects/tree', ['tree'], []),
+    'lsof': ('Lists open files for running Unix processes', 'https://github.com/lsof-org/lsof', ['lsof'], []),
+    'strace': ('A diagnostic, debugging and instructional userspace tracer', 'https://strace.io/', ['strace'], []),
+    'wl-clipboard': ('Command-line copy/paste utilities for Wayland', 'https://github.com/bugaevc/wl-clipboard', ['wl-copy'], []),
+    'ffmpeg': ('Complete solution to record, convert and stream audio and video', 'https://ffmpeg.org/', ['ffmpeg'], []),
+    'mpv': ('a free, open source, and cross-platform media player', 'https://mpv.io/', ['mpv'], []),
+    'keepassxc': ('Cross-platform community-driven port of KeePass', 'https://keepassxc.org/', ['keepassxc'], []),
+    'inkscape': ('Professional vector graphics editor', 'https://inkscape.org/', ['inkscape'], []),
+    'nmap': ('Utility for network discovery and security auditing', 'https://nmap.org/', ['nmap'], []),
+    'pandoc': ('Conversion between markup formats', 'https://pandoc.org/', ['pandoc'], []),
+    'hyperfine': ('A command-line benchmarking tool', 'https://github.com/sharkdp/hyperfine', ['hyperfine'], []),
+    'git-delta': ('Syntax-highlighting pager for git and diff output', 'https://github.com/dandavison/delta', ['delta'], []),
+    'zoxide': ('A smarter cd command', 'https://github.com/ajeetdsouza/zoxide', ['zoxide'], []),
+    'yt-dlp': ('A youtube-dl fork with additional features and fixes', 'https://github.com/yt-dlp/yt-dlp', ['yt-dlp'], []),
+    'restic': ('Fast, secure, efficient backup program', 'https://restic.net/', ['restic'], []),
+    'aria2': ('Download utility that supports HTTP(S), FTP, BitTorrent', 'https://aria2.github.io/', ['aria2c'], []),
+    'p7zip': ('Command-line file archiver with high compression ratio', 'https://github.com/p7zip-project/p7zip', ['7z'], []),
+    'powertop': ('A tool to diagnose issues with power consumption', 'https://github.com/fenrus75/powertop', ['powertop'], []),
+    'wireguard-tools': ('Tools for the WireGuard secure network tunnel', 'https://www.wireguard.com/', ['wg'], []),
+}
 
 # name: (description, url, programs, apps)
 CATALOG: dict[str, dict[str, tuple[str, str, list[str], list[str]]]] = {
@@ -41,6 +70,7 @@ CATALOG: dict[str, dict[str, tuple[str, str, list[str], list[str]]]] = {
         "thunderbird": ("Standalone mail and news reader from mozilla.org", "https://www.thunderbird.net/", ["thunderbird"], ["org.mozilla.Thunderbird.desktop"]),
         "starship": ("The cross-shell prompt for astronauts", "https://starship.rs", ["starship"], []),
         "mesa": ("Open-source OpenGL drivers", "https://www.mesa3d.org/", [], []),
+        **SHARED,
     },
     "fedora": {
         "firefox": ("Mozilla Firefox Web browser", "https://www.mozilla.org/firefox/", ["firefox"], ["firefox.desktop"]),
@@ -64,14 +94,15 @@ CATALOG: dict[str, dict[str, tuple[str, str, list[str], list[str]]]] = {
         "google-noto-serif-cjk-fonts": ("Google Noto Serif CJK Fonts", "https://github.com/notofonts/noto-cjk", [], []),
         "zsh": ("Powerful interactive shell", "https://zsh.sourceforge.io/", ["zsh"], []),
         "obs-studio": ("Open Broadcaster Software Studio", "https://obsproject.com/", ["obs"], ["com.obsproject.Studio.desktop"]),
+        **SHARED,
     },
 }
 
 INITIAL = {
     "laptop": {"firefox", "git", "neovim", "fzf", "ripgrep", "fd", "bat", "htop", "btop", "kitty", "tmux",
-               "syncthing", "obs-studio", "zed", "vulkan-radeon", "noto-fonts-cjk", "paru", "reflector", "zsh"},
+               "syncthing", "obs-studio", "zed", "vulkan-radeon", "noto-fonts-cjk", "paru", "reflector", "zsh", *SHARED},
     "desktop": {"firefox", "git", "neovim", "fzf", "ripgrep", "bat", "htop", "btop", "kitty",
-                "thunderbird", "starship", "rpmconf", "tailscale", "mesa-vulkan-drivers", "zsh"},
+                "thunderbird", "starship", "rpmconf", "tailscale", "mesa-vulkan-drivers", "zsh", *SHARED},
 }
 FOREIGN = {"laptop": {"paru", "zed"}, "desktop": {"tailscale"}}
 DISTRO_SPECIFIC = {"paru": ["depends on the package manager (pacman)"],
@@ -103,6 +134,13 @@ FLATPAKS = {
                 "org.fedoraproject.MediaWriter": ("fedora", "system")},
 }
 
+# Settings that are already the same on both machines.
+SAME_FILES = {
+    ".config/mpv/mpv.conf": "profile=gpu-hq\nhwdec=auto-safe\nsave-position-on-quit=yes\n",
+    ".config/git/ignore": ".direnv/\n*.swp\n.DS_Store\n",
+    ".config/user-dirs.dirs": "XDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n",
+    ".config/zathura/zathurarc": "set selection-clipboard clipboard\nset recolor true\n",
+}
 HOME_FILES: dict[str, dict[str, str]] = {
     "laptop": {
         ".gitconfig": "[user]\n\tname = Demo User\n\temail = demo@example.invalid\n[init]\n\tdefaultBranch = main\n",
@@ -124,6 +162,7 @@ HOME_FILES: dict[str, dict[str, str]] = {
         ".dotfiles/alacritty/.config/alacritty/alacritty.toml": "[font]\nsize = 12.5\n\n[window]\nopacity = 0.9\npadding = { x = 8, y = 8 }\n",
         ".local/share/flatpak/overrides/org.gimp.GIMP": "[Context]\nfilesystems=~/Pictures;xdg-download;\n",
         ".local/share/flatpak/overrides/global": "[Context]\nfilesystems=xdg-config/gtk-4.0:ro;\n",
+        **SAME_FILES,
     },
     "desktop": {
         ".gitconfig": "[user]\n\tname = Demo User\n\temail = demo@example.invalid\n[init]\n\tdefaultBranch = main\n",
@@ -142,6 +181,7 @@ HOME_FILES: dict[str, dict[str, str]] = {
         ".config/starship.toml": "add_newline = false\n\n[character]\nsuccess_symbol = \"[➜](bold green)\"\n",
         ".config/alacritty/alacritty.toml": "[font]\nsize = 11\n\n[window]\nopacity = 1.0\n",
         ".local/share/flatpak/overrides/org.gimp.GIMP": "[Context]\nfilesystems=~/Pictures;\nshared=network;\n",
+        **SAME_FILES,
     },
 }
 # ~/.local/bin: scripts (text) are compared like settings; programs by name only.
@@ -164,6 +204,69 @@ DCONF = {
 STOW_LINKS = {"laptop": {".config/alacritty/alacritty.toml": "../../.dotfiles/alacritty/.config/alacritty/alacritty.toml"}}
 # htop was agreed on the desktop's version; the laptop changed since (drift).
 AGREED_FROM = {"home:~/.config/htop": "desktop"}
+SYNCED_AT = "2026-10-01T09:00:00+00:00"
+
+# The diary: what each machine's package manager logged (installer runs left out, as Sameish does),
+# as (time, action, packages, command line).
+HISTORY_BEGINS = {"laptop": "2026-09-14T16:02:00+00:00", "desktop": "2026-08-30T11:20:00+00:00"}
+HISTORY: dict[str, list[tuple[str, str, list[str], str]]] = {
+    "laptop": [
+        ("2026-09-14T17:10:00+00:00", "install", ["firefox", "git", "neovim", "fzf", "ripgrep", "zsh", "kitty"],
+         "pacman -S firefox git neovim fzf ripgrep zsh kitty"),
+        ("2026-09-14T17:25:00+00:00", "install", list(SHARED)[:12], "pacman -S " + " ".join(list(SHARED)[:12])),
+        ("2026-09-15T08:31:00+00:00", "install", ["fd", "bat", "htop", "btop", "thunderbird"],
+         "pacman -S fd bat htop btop thunderbird"),
+        ("2026-09-15T09:02:00+00:00", "install", ["vulkan-radeon", "noto-fonts-cjk", "reflector"],
+         "pacman -S vulkan-radeon noto-fonts-cjk reflector"),
+        ("2026-09-15T09:40:00+00:00", "install", ["paru"],
+         "pacman -U /home/demo/.cache/paru/clone/paru-bin/paru-bin-2.0.4-1-x86_64.pkg.tar.zst"),
+        ("2026-09-21T11:00:00+00:00", "install", list(SHARED)[12:], "pacman -S " + " ".join(list(SHARED)[12:])),
+        ("2026-10-12T20:15:00+00:00", "install", ["syncthing"], "pacman -S syncthing"),
+        ("2026-10-30T18:05:00+00:00", "install", ["zed"],
+         "pacman -U /home/demo/.cache/paru/clone/zed/zed-0.160.7-1-x86_64.pkg.tar.zst"),
+        ("2026-11-02T21:48:00+00:00", "remove", ["thunderbird"], "pacman -Rs thunderbird"),
+        ("2026-11-18T19:42:00+00:00", "install", ["obs-studio"], "pacman -S obs-studio"),
+        ("2026-11-27T10:12:00+00:00", "install", ["tmux"], "pacman -S tmux"),
+    ],
+    "desktop": [
+        ("2026-09-02T14:00:00+00:00", "install", ["neovim", "fzf", "ripgrep", "bat", "htop", "kitty", "zsh",
+                                                  "thunderbird"],
+         "dnf install neovim fzf ripgrep bat htop kitty zsh thunderbird"),
+        ("2026-09-02T14:30:00+00:00", "install", list(SHARED), "dnf install " + " ".join(list(SHARED))),
+        ("2026-09-10T19:30:00+00:00", "install", ["mesa-vulkan-drivers", "rpmconf"],
+         "dnf install mesa-vulkan-drivers rpmconf"),
+        ("2026-10-01T09:00:00+00:00", "install", ["btop"], "dnf install -- btop"),
+        ("2026-10-15T22:10:00+00:00", "install", ["tailscale"], "dnf install tailscale"),
+        ("2026-11-08T13:25:00+00:00", "remove", ["libreoffice-writer", "libreoffice-calc"],
+         "dnf remove libreoffice-writer libreoffice-calc"),
+        ("2026-11-12T20:40:00+00:00", "install", ["starship"], "dnf install starship"),
+    ],
+}
+# When each demo file last changed (home-relative), and when each service was enabled.
+MTIMES = {
+    "laptop": {".config/mpv/mpv.conf": "2026-09-22T20:00:00", ".config/git/ignore": "2026-09-14T17:31:00",
+               ".config/user-dirs.dirs": "2026-09-14T16:40:00", ".config/zathura/zathurarc": "2026-10-03T09:30:00",
+               ".gitconfig": "2026-09-14T17:30:00", ".zshrc": "2026-11-26T22:05:00",
+               ".config/kitty/kitty.conf": "2026-11-24T21:10:00", ".config/htop/htoprc": "2026-11-20T08:55:00",
+               ".config/kdeglobals": "2026-11-10T18:20:00", ".config/btop/btop.conf": "2026-09-15T08:40:00",
+               ".config/nvim/init.lua": "2026-11-25T16:45:00", ".config/alacritty/alacritty.toml": "2026-10-05T12:00:00",
+               ".local/share/flatpak/overrides/org.gimp.GIMP": "2026-10-20T15:00:00",
+               ".local/share/flatpak/overrides/global": "2026-09-16T10:00:00",
+               ".local/bin/backup-notes": "2026-10-20T21:30:00", ".local/bin/jj": "2026-11-15T11:00:00"},
+    "desktop": {".config/mpv/mpv.conf": "2026-10-01T09:00:00", ".config/git/ignore": "2026-09-02T14:21:00",
+                ".config/user-dirs.dirs": "2026-08-30T12:00:00", ".config/zathura/zathurarc": "2026-10-01T09:00:00",
+                ".gitconfig": "2026-09-02T14:20:00", ".zshrc": "2026-11-12T20:55:00",
+                ".config/kitty/kitty.conf": "2026-09-03T10:00:00", ".config/htop/htoprc": "2026-10-01T09:00:00",
+                ".config/kdeglobals": "2026-09-03T10:05:00", ".config/btop/btop.conf": "2026-10-02T19:00:00",
+                ".config/starship.toml": "2026-11-12T20:50:00", ".config/alacritty/alacritty.toml": "2026-09-15T18:00:00",
+                ".local/share/flatpak/overrides/org.gimp.GIMP": "2026-11-20T17:30:00",
+                ".local/bin/backup-notes": "2026-10-25T09:15:00", ".local/bin/restart-sunshine": "2026-11-22T23:10:00",
+                ".local/bin/ollama": "2026-11-28T19:00:00"},
+}
+SERVICE_DATES = {"laptop": {"syncthing.service (user)": "2026-10-12T20:18:00+00:00",
+                            "bluetooth.service": "2026-09-14T17:12:00+00:00"},
+                 "desktop": {"tailscaled.service": "2026-10-15T22:12:00+00:00",
+                             "bluetooth.service": "2026-09-02T14:05:00+00:00"}}
 
 
 class DemoRunner(FixtureRunner):
@@ -267,13 +370,29 @@ class DemoWorld:
             for rel, target in STOW_LINKS.get(name, {}).items():
                 (home / rel).parent.mkdir(parents=True, exist_ok=True)
                 (home / rel).symlink_to(target)
+            dirs: dict[Path, float] = {}
+            for rel, when in MTIMES[name].items():
+                t = datetime.fromisoformat(when).replace(tzinfo=UTC).timestamp()
+                if (home / rel).is_symlink() or (home / rel).exists():
+                    os.utime(home / rel, (t, t), follow_symlinks=False)
+                    for parent in (home / rel).parents:
+                        if parent == home:
+                            break
+                        dirs[parent] = max(dirs.get(parent, 0), t)
+            for d, t in sorted(dirs.items(), key=lambda e: -len(e[0].parts)):
+                os.utime(d, (t, t))
+        self.events: dict[str, list[dict[str, Any]]] = {
+            name: [{"at": at, "action": action, "names": names, "others": 0, "command": cmd}
+                   for at, action, names, cmd in HISTORY[name]] for name in HISTORY}
         self.machines = {"left": DemoMachine(self, "laptop"), "right": DemoMachine(self, "desktop")}
 
     def simulate(self, name: str, argv: list[str]) -> None:
         names = argv[argv.index("--") + 1:] if "--" in argv else []
         if argv[:2] in (["pacman", "-S"], ["dnf", "install"]):
+            self._logged(name, "install", sorted(set(names) - self.packages[name]), argv)
             self.packages[name] |= set(names)
         elif argv[:2] in (["pacman", "-Rs"], ["dnf", "remove"]):
+            self._logged(name, "remove", sorted(set(names) & self.packages[name]), argv)
             self.packages[name] -= set(names)
         elif argv[:2] == ["flatpak", "install"] and len(names) == 2:
             self.flatpaks[name][names[1].split("//")[0]] = (names[0], argv[2].removeprefix("--"))
@@ -285,6 +404,12 @@ class DemoWorld:
                 self.services[name][unit] = ("default", "user" if "--user" in argv else "system")
             elif "disable" in argv:
                 self.services[name].pop(unit, None)
+
+    def _logged(self, name: str, action: str, names: list[str], argv: list[str]) -> None:
+        """What the machine's package manager would log, so the diary shows the demo's own changes."""
+        if names:
+            self.events[name].append({"at": datetime.now(UTC).isoformat(timespec="seconds"), "action": action,
+                                      "names": names, "others": 0, "command": shlex.join(argv)})
 
     def inventory(self, spec: str) -> dict[str, Any]:
         name = "laptop" if spec in ("laptop", "left") else "desktop"
@@ -309,6 +434,7 @@ class DemoWorld:
             inv["resources"].append({"kind": "package", "id": pkg, "provider": "pacman" if family == "arch" else "rpm",
                                      "scope": "system", "classification": "selected", "status": "explicit",
                                      "evidence": ["demo"], "attrs": attrs})
+        inv["history"] = {"begins": HISTORY_BEGINS[name], "events": list(self.events[name])}
         inv["package_index"] = {n: {"url": cat.get(n, ("", "", [], []))[1], "bins": cat.get(n, ("", "", [], []))[2],
                                     "apps": cat.get(n, ("", "", [], []))[3]} for n in self.packages[name]}
         for unit, (wanted, scope) in self.services[name].items():
@@ -316,7 +442,9 @@ class DemoWorld:
             inv["resources"].append({"kind": "service-link", "id": f"/etc/systemd/{scope}/{wanted}.target.wants/{base}",
                                      "provider": "fs", "scope": "system", "classification": "candidate",
                                      "status": "unowned", "evidence": [],
-                                     "attrs": {"unit": base, "wanted_by": f"{wanted}.target", "unit_scope": scope}})
+                                     "attrs": {"unit": base, "wanted_by": f"{wanted}.target", "unit_scope": scope,
+                                               "modified": SERVICE_DATES[name].get(
+                                                   unit, datetime.now(UTC).isoformat(timespec="seconds"))}})
         from .providers.dconf import value_fp
         for path, values in sorted(self.dconf[name].items()):
             if values:
@@ -357,5 +485,9 @@ def _seed_agreement(world: DemoWorld) -> None:
         source = AGREED_FROM.get(item.key)
         if source:
             side = item.left if source == "laptop" else item.right
-            store.data.setdefault("agreed", {})[item.key] = {"value": side["fp"], "at": "2026-10-01T09:00:00+00:00"}
+            store.data.setdefault("agreed", {})[item.key] = {"value": side["fp"], "at": SYNCED_AT}
+    store.data["syncs"] = [{"at": SYNCED_AT, "ops": [
+        {"machine": cmp.left["machine_key"], "summary": "update ~/.config/htop/htoprc", "item": "home:~/.config/htop",
+         "ok": True},
+        {"machine": cmp.right["machine_key"], "summary": "install btop", "item": "package:btop", "ok": True}]}]
     store.save()

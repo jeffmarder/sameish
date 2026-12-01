@@ -11,7 +11,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-SCHEMA = "sameish.inventory/3"  # /1: Flatpak apps and remotes; /2: programs in ~/.local/bin; /3: dconf
+SCHEMA = "sameish.inventory/4"  # /1: Flatpak apps and remotes; /2: programs in ~/.local/bin; /3: dconf;
+#                                /4: package history (the diary)
 
 
 class Classification(StrEnum):
@@ -77,6 +78,8 @@ class Inventory:
     # Every installed package: {name: {"url": str, "bins": [...], "apps": [...]}}, for matching
     # packages across machines and distributions.
     package_index: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Package events from the package manager's own history (provenance.package_events), or None.
+    history: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -87,4 +90,5 @@ class Inventory:
             "coverage": [c.to_dict() for c in self.coverage],
             "warnings": list(self.warnings),
             "package_index": {k: self.package_index[k] for k in sorted(self.package_index)},
+            "history": self.history,
         }

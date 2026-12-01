@@ -254,25 +254,32 @@ function renderHeader() {
     h("span", {}, h("b", {}, n("open")), " to review"),
     n("changed") ? h("span", {}, h("b", {}, n("changed")), " changed") : null,
     h("span", {}, h("b", {}, n("planned") + (s.unstow || []).length), " planned"),
-    h("span", {}, h("b", {}, s.same.home + s.same.packages + (s.same.flatpak || 0) + (s.same.dconf || 0)), " already the same"),
+    h("span", {}, h("b", {}, s.meter ? s.meter.total.same : s.same.home + s.same.packages + (s.same.flatpak || 0) + (s.same.dconf || 0)), " already the same"),
   ].filter(Boolean));
 }
 
 function renderSidebar() {
   const items = S.session.items;
-  const nav = [h("h4", {}, "Review")];
+  const overview = S.mode === "overview";
+  const pct = S.session.meter && S.session.meter.total.percent;
+  // Choosing a view or area while the overview is open goes back to the review.
+  const toReview = (fn) => () => { fn(); if (S.mode === "overview") leaveOverview(() => { render(); renderDetail(null); }); else render(); };
+  const nav = [h("button", { class: "navitem overviewnav" + (overview ? " active" : ""), onclick: openOverview },
+    h("span", {}, "Overview"), h("span", { class: "count" }, pct === null || pct === undefined ? "" : `${pct}%`))];
+  nav.push(h("h4", {}, "Review"));
   for (const [v, label] of VIEWS) {
     const count = v === "any" ? items.length : items.filter((i) => i.view === v).length;
     if (!count && !["open", "planned"].includes(v)) continue;
-    nav.push(h("button", { class: "navitem" + (S.view === v ? " active" : ""), onclick: () => { S.view = v; render(); } },
+    nav.push(h("button", { class: "navitem" + (S.view === v && !overview ? " active" : ""), onclick: toReview(() => { S.view = v; }) },
       h("span", {}, label), h("span", { class: "count" }, count)));
   }
   nav.push(h("h4", {}, "Areas"));
   for (const [a, label] of AREAS) {
     const count = items.filter((i) => inArea(i, a) && (S.view === "any" || i.view === S.view)).length;
     // The Stow area lists only packages linked on one machine; its panel shows every linked package.
-    const pick = a === "stow" ? openStowPanel : () => { S.area = a; render(); };
-    nav.push(h("button", { class: "navitem" + (S.area === a ? " active" : ""), onclick: pick },
+    const pick = a === "stow" ? toReview(() => {}) : toReview(() => { S.area = a; });
+    const onclick = a === "stow" ? () => { if (S.mode === "overview") leaveOverview(openStowPanel); else openStowPanel(); } : pick;
+    nav.push(h("button", { class: "navitem" + (S.area === a && !overview ? " active" : ""), onclick },
       h("span", {}, label), h("span", { class: "count" }, count)));
   }
   $("sidebar").replaceChildren(...nav);
@@ -548,7 +555,8 @@ function renderDetail(item, detail) {
         h("span", {}, h("kbd", {}, "d"), " keep different"),
         h("span", {}, h("kbd", {}, "i"), " ignore"),
         h("span", {}, h("kbd", {}, "s"), " follow suggestion"),
-        h("span", {}, h("kbd", {}, "/"), " filter"))));
+        h("span", {}, h("kbd", {}, "/"), " filter"),
+        h("span", {}, h("kbd", {}, "o"), " overview"))));
     return;
   }
   const labels = useLabels(item);
@@ -871,6 +879,11 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "Escape" && !$("modal").hidden) { $("modal").hidden = true; return; }
+  if (S.mode === "overview") {
+    if (e.key === "Escape" || e.key === "r") leaveOverview();
+    return;
+  }
+  if (e.key === "o" && S.mode !== "plan" && $("modal").hidden) { openOverview(); return; }
   if (S.mode === "plan" || !$("modal").hidden) return;
   const items = visibleItems();
   const idx = items.findIndex((i) => i.key === S.selected);
@@ -902,9 +915,11 @@ const ICON = { ready: "✓", blocked: "✗", "needs-review": "?", unsupported: "
 
 function setMode(mode) {
   S.mode = mode;
-  document.querySelector(".listpane").hidden = mode === "plan";
-  $("detail").hidden = mode === "plan";
+  const review = mode === "review";
+  document.querySelector(".listpane").hidden = !review;
+  $("detail").hidden = !review;
   $("planpane").hidden = mode !== "plan";
+  $("overview").hidden = mode !== "overview";
 }
 
 async function openPlan() {
@@ -1031,9 +1046,275 @@ function applyView(job) {
   return out;
 }
 
+// ---------- overview: the same-ish meter and the diary ----------
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svg(tag, attrs, ...kids) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v !== null && v !== undefined) el.setAttribute(k, v);
+  for (const kid of kids.flat()) if (kid) el.append(kid);
+  return el;
+}
+const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + "s")}`;
+// Meter segments in drawing order; whatever differs is the empty track.
+const SEGMENTS = [
+  ["same", "the same"], ["equivalent", "same software, other name"], ["kept", "kept different on purpose"],
+  ["unreconcilable", "can't be reconciled"], ["planned", "planned"],
+];
+const reduceMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+async function openOverview() {
+  setMode("overview");
+  renderSidebar();
+  if (!S.overview) $("overview").replaceChildren(h("div", { class: "spinner" }, "Reading both machines' history…"));
+  try { S.overview = await api("/api/overview"); }
+  catch (e) { $("overview").replaceChildren(h("div", { class: "errors" }, e.message)); return; }
+  renderOverview();
+}
+
+function leaveOverview(then) {
+  setMode("review");
+  render();
+  if (then) then();
+  else renderDetail(S.selected ? S.session.items.find((i) => i.key === S.selected) : null,
+    S.selected ? S.details.get(S.selected) || null : null);
+}
+
+function goToItem(key) {
+  leaveOverview(() => { S.view = "any"; S.area = "all"; render(); select(key, true); });
+}
+
+function goToArea(area) {
+  leaveOverview(() => { S.view = "open"; S.area = area; render(); renderDetail(null); });
+}
+
+function ring(m) {
+  const R = 66, C = 2 * Math.PI * R, total = m.counted || 1;
+  const g = svg("g", { transform: "rotate(-90 80 80)" },
+    svg("circle", { class: "track", cx: 80, cy: 80, r: R }));
+  const segs = [];
+  let offset = 0;
+  for (const [cls] of SEGMENTS) {
+    const n = m[cls];
+    if (!n) continue;
+    const len = (C * n) / total;
+    const c = svg("circle", { class: `seg ${cls}`, cx: 80, cy: 80, r: R,
+      "stroke-dasharray": `0 ${C}`, "stroke-dashoffset": "0" });
+    segs.push([c, len, offset]);
+    g.append(c);
+    offset += len;
+  }
+  const grad = svg("linearGradient", { id: "samegrad", x1: "0", y1: "0", x2: "1", y2: "1" },
+    svg("stop", { offset: "0", class: "stop-left" }), svg("stop", { offset: "1", class: "stop-right" }));
+  const num = h("div", { class: "num" }, m.percent === null ? "—" : "0%");
+  const el = h("div", { class: "ring" }, svg("svg", { viewBox: "0 0 160 160", "aria-hidden": "true" }, svg("defs", {}, grad), g),
+    h("div", { class: "center" }, num, h("div", { class: "lbl" }, "same-ish")));
+  // Grow the arcs and count up once the ring is on screen (instantly with reduced motion).
+  const finish = () => {
+    for (const [c, len, off] of segs) {
+      c.setAttribute("stroke-dasharray", `${len} ${C - len}`);
+      c.setAttribute("stroke-dashoffset", String(-off));
+    }
+    if (m.percent === null) return;
+    if (reduceMotion()) { num.textContent = `${m.percent}%`; return; }
+    const t0 = performance.now(), dur = 900;
+    const tick = (t) => {
+      const k = Math.min(1, (t - t0) / dur), eased = 1 - Math.pow(1 - k, 3);
+      num.textContent = `${Math.round(m.percent * eased)}%`;
+      if (k < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(() => requestAnimationFrame(finish));
+  return el;
+}
+
+function bar(m) {
+  const total = m.counted || 1;
+  const el = h("div", { class: "bar" });
+  for (const [cls, label] of SEGMENTS) {
+    if (!m[cls]) continue;
+    const seg = h("span", { class: `seg ${cls}`, title: `${m[cls]} ${label}` });
+    seg.style.setProperty("width", `${(100 * m[cls]) / total}%`);
+    el.append(seg);
+  }
+  return el;
+}
+
+function meterHero(meter) {
+  const t = meter.total;
+  const facts = [
+    t.same ? h("span", {}, h("i", { class: "sw same" }), plural(t.same, "thing"), " the same") : null,
+    t.equivalent ? h("span", {}, h("i", { class: "sw equivalent" }), `${t.equivalent} the same software under another name`) : null,
+    t.kept ? h("span", {}, h("i", { class: "sw kept" }), `${t.kept} kept different on purpose`) : null,
+    t.unreconcilable ? h("span", {}, h("i", { class: "sw unreconcilable" }), `${t.unreconcilable} can't be reconciled across distributions`) : null,
+    t.planned ? h("span", {}, h("i", { class: "sw planned" }), `${t.planned} planned`) : null,
+    t.differs ? h("span", {}, h("i", { class: "sw differs" }), `${t.differs} still differ`) : null,
+  ].filter(Boolean);
+  const headline = t.percent === null ? "Nothing compared yet" :
+    t.percent === 100 ? `${L()} and ${R()} are the same, as far as Sameish can tell` :
+    [`${L()} and ${R()} are `, h("b", {}, `${t.percent}% same-ish`)];
+  const actions = h("div", { class: "heroactions" },
+    t.differs ? h("button", { class: "primary", onclick: () => goToArea("all") }, "Review the differences →") : null,
+    t.planned ? h("button", { onclick: () => { leaveOverview(); openPlan(); } },
+      t.projected !== null ? `Plan & apply: ${t.projected}% after` : "Plan & apply") : null);
+  const rows = meter.areas.map((a) => h("button", { class: "arearow", onclick: () => goToArea(a.area), title: `Review ${AREA_LABEL[a.area]}` },
+    h("span", { class: "alabel" }, AREA_LABEL[a.area]), bar(a),
+    h("span", { class: "acount" }, `${a.same + a.equivalent} of ${a.counted}`),
+    h("span", { class: "apct" }, a.percent === null ? "—" : `${a.percent}%`)));
+  return h("div", { class: "hero" },
+    h("div", { class: "herotop" }, ring(t),
+      h("div", { class: "herotext" }, h("h2", {}, headline),
+        h("div", { class: "facts" }, facts),
+        t.planned && t.projected !== null ? h("p", { class: "projected" },
+          `Applying your ${plural(t.planned, "planned change")} would bring this to ${t.projected}%.`) : null,
+        t.ignored ? h("p", { class: "sub" }, `${plural(t.ignored, "ignored item")} not counted.`) : null,
+        actions)),
+    h("div", { class: "areas" }, rows),
+    h("p", { class: "footnote" }, "Counted from what this comparison found: chosen packages, Flatpak apps, programs, settings, GSettings, ",
+      "services and Stow links. Packages that came with the installer aren't counted.",
+      meter.partial ? ` ${plural(meter.partial, "large settings folder")} matched in the part that could be compared.` : ""));
+}
+
+// Where a diary entry stands now, in words.
+function entryStatus(n, kind, side) {
+  const item = n.item ? S.session.items.find((i) => i.key === n.item) : null;
+  const theirs = sideName(other(side));
+  switch (n.status) {
+    case "differs": {
+      if (item && item.detail.drift && item.detail.drift.changed === side) return "changed since last sync";
+      const owner = item ? sideOf(item) : null;
+      if (item && /^(only|linked-only)-/.test(item.state)) return owner === side ? `not on ${theirs}` : `still on ${sideName(owner)}`;
+      if (item && item.state.startsWith("possible-on-")) return `maybe on ${theirs}`;
+      return `differs on ${theirs}`;
+    }
+    case "same": return kind === "remove" ? "on neither now" : "✓ on both";
+    case "same-ish": return "≈ same software on both";
+    case "planned": return "planned";
+    case "kept": return "kept different";
+    case "ignored": return "ignored";
+    case "gone": return "removed since";
+    case "gone-both": return "on neither now";
+    case "reinstalled": return "back since";
+    default: return null;
+  }
+}
+
+function entryName(n, kind) {
+  if (kind === "setting") return shortTitle(n.name).replace(/^~\/\.local\/share\/flatpak\/overrides\//, "");
+  return n.name;
+}
+
+function chip(n, kind, side) {
+  const status = entryStatus(n, kind, side);
+  const live = n.item && S.session.items.some((i) => i.key === n.item);
+  const attrs = { class: `chip ${n.status || "none"}`, title: live ? `Open ${n.name}` : n.name };
+  if (live) attrs.onclick = () => goToItem(n.item);
+  return h(live ? "button" : "span", attrs, h("span", { class: "cname" }, entryName(n, kind)),
+    status ? h("small", {}, status) : null);
+}
+
+const KIND_TEXT = {
+  install: ["+", "Installed"], remove: ["−", "Removed"], setting: ["✎", "Settings last changed"],
+  program: ["▸", "Programs last changed"], service: ["⏻", "Enabled"], etc: ["✎", "/etc files last changed"],
+};
+
+function laneBlocks(events, side) {
+  // Package events stay one per command; dated files group by kind for the day.
+  const blocks = [], grouped = new Map();
+  for (const e of events) {
+    if (e.kind === "install" || e.kind === "remove") { blocks.push({ kind: e.kind, names: e.names, command: e.command, others: e.others }); continue; }
+    if (!grouped.has(e.kind)) { grouped.set(e.kind, { kind: e.kind, names: [] }); blocks.push(grouped.get(e.kind)); }
+    grouped.get(e.kind).names.push(...e.names);
+  }
+  return blocks.map((b) => {
+    const [icon, verb] = KIND_TEXT[b.kind] || ["•", b.kind];
+    const deps = b.others ? h("span", { class: "deps" }, ` + ${plural(b.others, "dependency", "dependencies")}`) : null;
+    return h("div", { class: `entry ${b.kind}` },
+      h("div", { class: "verb" }, h("span", { class: "icon" }, icon), verb, deps),
+      h("div", { class: "chips" }, b.names.map((n) => chip(n, b.kind, side))),
+      b.command ? h("div", { class: "cmd" }, `$ ${b.command}`) : null);
+  });
+}
+
+function dayKey(at) {
+  const d = new Date(at);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function dayLabel(key) {
+  const [y, m, d] = key.split("-").map(Number);
+  const date = new Date(y, m - 1, d);
+  const opts = { weekday: "short", month: "short", day: "numeric" };
+  if (y !== new Date().getFullYear()) opts.year = "numeric";
+  return date.toLocaleDateString(undefined, opts);
+}
+
+function stillDiffers(e) {
+  return e.kind === "sync" || (e.names || []).some((n) => ["differs", "planned"].includes(n.status));
+}
+
+function diaryView(diary) {
+  const syncs = diary.events.filter((e) => e.kind === "sync");
+  const lastSync = syncs.length ? syncs[0].at : null;
+  const D = S.diary || (S.diary = { since: lastSync ? "sync" : "all", onlyDiff: false, days: 30 });
+  if (!lastSync) D.since = "all";
+  const events = diary.events.filter((e) =>
+    (D.since === "all" || new Date(e.at) >= new Date(lastSync)) && (!D.onlyDiff || stillDiffers(e)));
+  const days = [];
+  for (const e of events) {
+    const k = dayKey(e.at);
+    if (!days.length || days[days.length - 1].key !== k) days.push({ key: k, left: [], right: [], syncs: [] });
+    const day = days[days.length - 1];
+    (e.kind === "sync" ? day.syncs : day[e.side]).push(e);
+  }
+  const shown = days.slice(0, D.days);
+  const rerender = () => renderOverview();
+  const controls = h("div", { class: "diarycontrols" },
+    lastSync ? h("div", { class: "seg-toggle" },
+      h("button", { class: D.since === "sync" ? "on" : "", onclick: () => { D.since = "sync"; rerender(); } }, "Since last sync"),
+      h("button", { class: D.since === "all" ? "on" : "", onclick: () => { D.since = "all"; rerender(); } }, "Everything")) : null,
+    h("label", {}, h("input", { type: "checkbox", checked: D.onlyDiff, onchange: (e) => { D.onlyDiff = e.target.checked; rerender(); } }),
+      "Only what still differs"));
+  const lanesHead = h("div", { class: "lanes head" },
+    h("div", { class: "lane left" }, h("span", { class: "machine left" }, h("span", { class: "dot left" }), L())),
+    h("div", { class: "spine" }),
+    h("div", { class: "lane right" }, h("span", { class: "machine right" }, h("span", { class: "dot right" }), R())));
+  const rows = [];
+  for (const day of shown) {
+    rows.push(h("div", { class: "lanes" },
+      h("div", { class: "lane left" }, laneBlocks(day.left, "left")),
+      h("div", { class: "spine" }, h("span", { class: "date" }, dayLabel(day.key))),
+      h("div", { class: "lane right" }, laneBlocks(day.right, "right"))));
+    for (const sync of day.syncs) {
+      const ok = sync.ops.filter((o) => o.ok).length;
+      rows.push(h("div", { class: "syncrow" }, h("span", { class: "logo" }, "≈"),
+        h("div", {}, h("b", {}, `Synced with Sameish: ${plural(ok, "change")}`),
+          h("div", { class: "syncops" }, sync.ops.map((o) => h("span", { class: o.ok ? "" : "bad" },
+            o.side ? h("span", { class: `dot ${o.side}` }) : null, ` ${o.summary}${o.side ? ` on ${sideName(o.side)}` : ""}${o.ok ? "" : " (failed)"}`))))));
+    }
+  }
+  if (!rows.length) rows.push(h("div", { class: "empty" }, D.onlyDiff ? "Nothing here still differs." : "Nothing happened in this period."));
+  const begins = ["left", "right"].map((side) => diary.begins[side] ?
+    `${sideName(side)}'s package history begins ${dayLabel(dayKey(diary.begins[side]))}` : null).filter(Boolean);
+  return h("div", { class: "diary" },
+    h("div", { class: "diaryhead" }, h("div", {}, h("h2", {}, "What happened"),
+      h("p", { class: "sub" }, "Read from each machine's package history and file times. Nothing had to be installed or running beforehand.")),
+      controls),
+    lanesHead, rows,
+    days.length > shown.length ? h("div", { class: "more" }, h("button", { onclick: () => { D.days += 30; rerender(); } },
+      `Show older (${plural(days.length - shown.length, "more day")})`)) : null,
+    h("ul", { class: "evidence diarynotes" }, [...begins, ...diary.notes].map((n) => h("li", {}, n))));
+}
+
+function renderOverview() {
+  if (S.mode !== "overview" || !S.overview) return;
+  $("overview").replaceChildren(meterHero(S.overview.meter), diaryView(S.overview.diary));
+}
+
 // ---------- boot ----------
 $("search").addEventListener("input", (e) => { S.search = e.target.value; renderList(); });
 $("planbtn").addEventListener("click", openPlan);
+$("brand").addEventListener("click", openOverview);
 $("modal").addEventListener("click", (e) => { if (e.target.id === "modal") e.target.hidden = true; });
 $("refresh").addEventListener("click", async () => {
   const b = $("refresh");
@@ -1045,11 +1326,13 @@ $("refresh").addEventListener("click", async () => {
 
 (async () => {
   try {
-    await reload(); render(); renderDetail(null);
+    await reload(); setMode("review"); render(); renderDetail(null);
     const hash = new URLSearchParams(location.hash.slice(1));
     if (hash.has("plan")) openPlan();
     else if (hash.get("item")) { S.view = "any"; render(); select(hash.get("item"), true); }
     else if (AREAS.some(([a]) => a === hash.get("area"))) { S.area = hash.get("area"); render(); renderDetail(null); }
+    else if (hash.has("diary")) { await openOverview(); document.querySelector(".diary")?.scrollIntoView(); }
+    else if (!hash.has("review")) openOverview();  // the overview is the landing page
   }
   catch (e) { $("detail").replaceChildren(h("div", { class: "errors" }, e.message)); }
 })();

@@ -275,3 +275,28 @@ def test_dconf_changes_never_pass_through_a_shell_and_are_validated(monkeypatch)
     monkeypatch.setattr(LocalMachine, "__init__", lambda self, *a, **k: setattr(self, "runner", Recorder()))
     res = serve_helper_request(json.dumps({"op": "dconf_apply", "path": "/a/../", "changes": {"k": "1"}}).encode())
     assert res["result"]["ok"] is False and calls == []
+
+
+def test_peer_package_history_is_held_to_the_shapes_sameish_makes():
+    from sameish.provenance import MAX_EVENT_NAMES, MAX_EVENTS
+
+    good = {"at": "2026-01-02T09:00:00+00:00", "action": "install", "names": ["fd"], "others": 0,
+            "command": "pacman -S fd"}
+    base = {"schema": SCHEMA, "host": {"machine_key": "x"}, "resources": []}
+    for history in (None, {"begins": None, "events": []}, {"begins": "2026-01-01T00:00:00+00:00", "events": [good]}):
+        validate(dict(copy.deepcopy(base), history=history), "peer")
+    for bad in (
+        "nope", {"events": "x"}, {"begins": "yesterday", "events": []},
+        {"events": [dict(good, names=["-rf"])]},  # an option, not a package name
+        {"events": [dict(good, names=["a;rm -rf ~"])]},
+        {"events": [dict(good, names=[])]},
+        {"events": [dict(good, names=["p"] * (MAX_EVENT_NAMES + 1))]},
+        {"events": [good] * (MAX_EVENTS + 1)},
+        {"events": [dict(good, at="2026-01-02T09:00:00")]},  # no time zone: can't be placed on a timeline
+        {"events": [dict(good, action="upgrade")]},
+        {"events": [dict(good, others=-1)]}, {"events": [dict(good, others=True)]},
+        {"events": [dict(good, command="x" * 201)]},
+        {"events": [dict(good, command="pacman -S \x1b]52;c;cm0gLXJmIH4=\x07")]},
+    ):
+        with pytest.raises(InventoryError):
+            validate(dict(copy.deepcopy(base), history=bad), "peer")

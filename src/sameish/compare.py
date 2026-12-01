@@ -98,7 +98,43 @@ def validate(inv: Any, label: str) -> dict[str, Any]:
             isinstance(e, dict) and all(isinstance(e.get(k, []), list) for k in ("bins", "apps"))
             for e in index.values()):
         raise InventoryError(f"{label}: malformed package index")
+    _validate_history(inv.get("history"), label)
     return inv
+
+
+def _iso(value: Any) -> bool:
+    from datetime import datetime
+
+    if not isinstance(value, str) or len(value) > 40:
+        return False
+    try:
+        return datetime.fromisoformat(value).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def _validate_history(history: Any, label: str) -> None:
+    """Package events are only shown, never acted on, but they are still held to the shapes
+    and limits Sameish itself produces."""
+    from .machine import SAFE_NAME
+    from .provenance import MAX_EVENT_NAMES, MAX_EVENTS
+
+    if history is None:
+        return
+    ok = isinstance(history, dict) and (history.get("begins") is None or _iso(history.get("begins")))
+    events = history.get("events") if ok else None
+    ok = ok and isinstance(events, list) and len(events) <= MAX_EVENTS
+    for e in events if ok else []:
+        names = e.get("names") if isinstance(e, dict) else None
+        ok = (isinstance(names, list) and 0 < len(names) <= MAX_EVENT_NAMES
+              and all(isinstance(n, str) and len(n) <= 200 and SAFE_NAME.match(n) for n in names)
+              and _iso(e.get("at")) and e.get("action") in ("install", "remove")
+              and type(e.get("others", 0)) is int and e.get("others", 0) >= 0
+              and isinstance(e.get("command", ""), str) and len(e.get("command", "")) <= 200)
+        if not ok:
+            break
+    if not ok:
+        raise InventoryError(f"{label}: malformed package history")
 
 
 FLATPAK_KINDS = ("flatpak-app", "flatpak-remote")

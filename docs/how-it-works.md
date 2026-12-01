@@ -8,7 +8,7 @@ differences are classified, and what apply does.
 ```sh
 sameish inspect          # human summary; hides machine-specific, generated, sensitive items
 sameish inspect --all    # include hidden categories
-sameish inspect --json   # versioned inventory (schema sameish.inventory/3)
+sameish inspect --json   # versioned inventory (schema sameish.inventory/4)
 sameish inspect --no-home  # skip home directory discovery
 sameish ui HOST          # review in your browser (local web UI, like fish_config)
 sameish compare HOST     # this machine vs an SSH host (nothing installed there)
@@ -225,6 +225,8 @@ POSTs need a custom header and JSON, and the page has a strict, nonce-based
 Content-Security-Policy. With `--no-browser` it prints a link that works once. Ctrl-C
 stops it.
 
+- **Overview** (the landing page, the logo, `o`, or `#overview`): the same-ish meter and
+  the diary, described below. `#diary` scrolls straight to the diary.
 - Sidebar: review state (to review, changed since decided, planned, kept different,
   ignored) and areas (packages, settings, services, Stow links).
 - List: grouped by what kind of difference it is. Use the checkboxes and the bulk bar
@@ -244,7 +246,43 @@ stops it.
 - Buttons say what will happen ("Install on desktop", "Remove on laptop",
   "Use laptop's"). Decisions are plans; nothing is applied yet.
 - Keys: `j`/`k` move, `x` select, `1`/`2` use left/right, `d` keep different,
-  `i` ignore, `/` filter. `#item=KEY` deep-links to an item.
+  `i` ignore, `/` filter, `o` overview. `#item=KEY` deep-links to an item.
+
+## The overview: how same-ish, and what happened
+
+**The meter** counts what the comparison found, area by area: everything the same on
+both machines, plus every review item, sorted into one of these:
+
+- **the same**: identical on both;
+- **the same software under another name**: a package matched across distributions, or
+  installed on both but chosen on only one;
+- **kept different on purpose**, **planned**, **ignored** (not counted at all);
+- **can't be reconciled**: a package specific to one distribution, or not in the other
+  machine's repositories;
+- **still differs**: everything else.
+
+The percentage is (same + same software) ÷ everything counted, rounded down, so 100% means
+nothing differs. With planned changes it also says what applying them would bring it to.
+Packages that came with the installer aren't counted, since they aren't compared.
+
+**The diary** shows what happened on each machine, side by side by day. Nothing has to
+be installed or running beforehand, because the history is already there:
+
+- **Packages**: installs and removals from the package manager's own history
+  (`pacman.log`, dnf history), back to the installation. Only what a command asked for is
+  named: dependencies are counted, while upgrades, reinstalls and installer runs are left
+  out. The most recent 400 events travel in the inventory.
+- **Settings, programs in `~/.local/bin`, `/etc` files**: their modification times. A
+  file keeps no history, so each file shows only its **latest** change, labelled
+  "last changed". Files written by the installer, generated files and secrets are left
+  out.
+- **Services**: when the enablement link was created.
+- **Syncs**: every apply is remembered (the last 50 per pair of machines) and shown as
+  a "Synced with Sameish" marker. "Since last sync" starts the diary there.
+- **Not dated**: Flatpak apps and GSettings values, so they aren't in the diary.
+
+Each entry says where it stands now ("not on desktop", "still on desktop", "✓ on both",
+"removed since", "planned"…), and anything that still differs opens its review item.
 
 ## How machines drifted: the last agreed state
 

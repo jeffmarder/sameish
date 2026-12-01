@@ -8,6 +8,7 @@ import base64
 import hashlib
 import json
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 from collections.abc import Callable
 
@@ -276,12 +277,22 @@ def _apply_dconf(op: Op, plan: Plan, machines, dest, echo, outcomes) -> bool:
     return True
 
 
-def after_apply(outcomes: list[Outcome], store) -> None:
+MAX_SYNCS = 50  # syncs remembered per pair of machines, for the diary
+
+
+def after_apply(outcomes: list[Outcome], store, plan: Plan | None = None) -> None:
     """Bookkeeping once changes are made: a finished Stow exit is no longer a decision, and "linked"
-    is no longer the agreed state for that package."""
+    is no longer the agreed state for that package. The sync itself is remembered for the diary."""
     for o in outcomes:
         if o.ok and o.op.kind == "stow-exit":
             store.forget_after_unstow(o.op.item)
+    if outcomes and plan is not None:
+        keys = {"left": plan.left["machine_key"], "right": plan.right["machine_key"]}
+        syncs = store.data.setdefault("syncs", [])
+        syncs.append({"at": datetime.now(UTC).isoformat(timespec="seconds"),
+                      "ops": [{"machine": keys[o.op.target], "summary": o.op.summary, "item": o.op.item, "ok": o.ok}
+                              for o in outcomes]})
+        del syncs[:-MAX_SYNCS]
     store.save()
 
 

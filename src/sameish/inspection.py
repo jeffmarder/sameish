@@ -12,7 +12,7 @@ from .etcscan import scan_etc
 from .homescan import scan_home
 from .model import Coverage, Inventory
 from .osinfo import is_arch_like, is_fedora_like, read_os_release
-from .provenance import apply_file_provenance, apply_package_provenance, read_installer_selections
+from .provenance import apply_file_provenance, apply_package_provenance, package_events, read_installer_selections
 from .providers import dconf, flatpak, pacman, rpm
 from .providers.dnfhistory import anaconda_install_end, parse_history
 from .providers.pacmanlog import parse_log
@@ -123,6 +123,7 @@ def _inspect_arch(inv: Inventory, runner: Runner, root: Path) -> None:
                 if cov.area == "packages":
                     cov.notes = [n for n in cov.notes if not n.startswith("explicit installs include")]
         inv.coverage.append(apply_file_provenance(inv.resources, history, root))
+        inv.history = package_events(history)
 
 
 def _inspect_rpm(inv: Inventory, runner: Runner, root: Path) -> None:
@@ -154,6 +155,7 @@ def _inspect_rpm(inv: Inventory, runner: Runner, root: Path) -> None:
                     r.evidence.append(f"installed from a non-distribution repository: {repo}")
     inv.coverage.append(apply_package_provenance(inv.resources, history))
     inv.coverage.append(apply_file_provenance(inv.resources, history, root))
+    inv.history = package_events(history)
 
 
 def _dnf_history(inv: Inventory, runner: Runner):
