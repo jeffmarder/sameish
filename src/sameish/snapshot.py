@@ -385,6 +385,9 @@ def load(path: str) -> tuple[dict[str, Any], SnapshotMachine]:
         inv = snap["inventory"]
         label = f"{inv['host'].get('hostname') or 'machine'} snapshot"
         inv["host"]["hostname"] = label
+        # Its own identity, so a machine can be compared with its own snapshot (before a reinstall) and
+        # decisions about the snapshot never apply to the live machine, or the other way around.
+        inv["host"]["machine_key"] = f"{inv['host'].get('machine_key') or 'unknown'}-snapshot"
         _loaded[key] = (inv, SnapshotMachine(snap, label))
     return _loaded[key]
 

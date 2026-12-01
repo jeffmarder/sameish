@@ -244,3 +244,15 @@ def test_snapshot_command_writes_a_private_file_and_says_what_is_missing(tmp_pat
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert "secret.pem" in out and "Keep it somewhere private" in out and "secrets:" in out
     assert cli.main(["snapshot", str(path)]) == 1  # never overwrites
+
+
+def test_a_machine_can_be_compared_with_its_own_snapshot(tmp_path):
+    from sameish.compare import compare
+
+    snap, inv = _snapshot(tmp_path)
+    path = tmp_path / "self.sameish"
+    S.write(path, snap)
+    snap_inv, _ = S.load(str(path))
+    assert snap_inv["host"]["machine_key"] == inv["host"]["machine_key"] + "-snapshot"
+    cmp = compare(inv, snap_inv)  # same /etc/machine-id underneath, but not the same identity
+    assert cmp.right["hostname"].endswith(" snapshot")
