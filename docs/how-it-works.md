@@ -315,7 +315,12 @@ created 0600 and never overwritten. It's broad on purpose, because it may be the
 - the full inventory (packages, Flatpak apps and remotes, services, Stow links, package history);
 - the contents of **every** home setting the inventory found, including machine-specific ones
   (monitor layout) and the Stow directory itself, read the way files are read for copying;
-- the `/etc` files the inventory found you changed or added, as far as your user can read them.
+- the `/etc` files the inventory found you changed or added **in the places people configure**
+  (`rules.ETC_CONFIGURED`): network and DNS, printers, snapper, the package manager, boot and
+  kernel, systemd, hardware and drivers, locale, login and desktop, firewall and SSH server,
+  mounts and shares, scheduled jobs, containers and VMs. Other `/etc` changes aren't read; they're
+  listed by name (`sameish unpack`). Files with a password in a URL (a CUPS printer address, say)
+  are skipped. This is as far as your user can read them.
   With `--sudo`, the ones only root can read are read too: through `sudo python -m sameish
   _read_etc`, which reads only the canonical `/etc` paths it's given, never follows symlinks,
   writes nothing, and checks every file against the secret rules (so `/etc/shadow`, SSH host keys,

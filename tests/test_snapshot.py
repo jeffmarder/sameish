@@ -75,23 +75,28 @@ def test_snapshot_machine_reads_like_a_home_and_cannot_be_changed(tmp_path):
     assert all(p.resolve().is_relative_to(home.resolve()) for p in home.rglob("*"))
 
 
-def test_etc_changes_are_captured_as_far_as_this_user_can_read(tmp_path):
+def test_etc_changes_are_captured_where_people_configure_things(tmp_path):
     root = tmp_path / "root"
-    (root / "etc" / "pacman.d").mkdir(parents=True)
+    for d in ("pacman.d", "snapper/configs", "cups", "audit"):
+        (root / "etc" / d).mkdir(parents=True)
     (root / "etc" / "pacman.conf").write_text("ParallelDownloads = 5\n")
     (root / "etc" / "pacman.d" / "mirrorlist").write_text("Server = x\n")
     (root / "etc" / "pacman.d" / "link").symlink_to("/etc/pacman.conf")
-    (root / "etc" / "secret").write_bytes(KEY)
-    (root / "etc" / "locked").write_text("root only\n")
-    os.chmod(root / "etc" / "locked", 0)
-    etc = S.read_etc(["/etc/pacman.conf", "/etc/pacman.d", "/etc/secret", "/etc/locked", "/etc/gone"], root)
+    (root / "etc" / "snapper" / "configs" / "root").write_bytes(KEY)
+    (root / "etc" / "cups" / "printers.conf").write_text("DeviceURI smb://me:hunter2@nas/printer\n")
+    (root / "etc" / "cups" / "cupsd.conf").write_text("Listen localhost:631\n")
+    (root / "etc" / "audit" / "audit.rules").write_text("-w /etc/passwd\n")
+    (root / "etc" / "issue").write_text("hello\n")
+    etc = S.read_etc(["/etc/pacman.conf", "/etc/pacman.d", "/etc/snapper", "/etc/cups", "/etc/audit",
+                      "/etc/issue", "/etc/gone"], root)
     assert base64.b64decode(etc["/etc/pacman.conf"]["files"][""]["b64"]) == b"ParallelDownloads = 5\n"
     assert set(etc["/etc/pacman.d"]["files"]) == {"mirrorlist", "link"}
     assert etc["/etc/pacman.d"]["files"]["link"] == {"link": "/etc/pacman.conf"}
-    assert "private key" in etc["/etc/secret"]["files"][""]["skipped"]
-    if os.geteuid() != 0:  # root can read anything; the "not readable" path only exists for users
-        assert etc["/etc/locked"]["files"][""] == {"skipped": "only root can read it"}
-    assert "/etc/gone" not in etc
+    assert "private key" in etc["/etc/snapper"]["files"]["configs/root"]["skipped"]
+    assert "password in a URL" in etc["/etc/cups"]["files"]["printers.conf"]["skipped"]
+    assert "b64" in etc["/etc/cups"]["files"]["cupsd.conf"]
+    # Not where people configure things: not read at all (still listed by name from the inventory).
+    assert "/etc/audit" not in etc and "/etc/issue" not in etc and "/etc/gone" not in etc
 
 
 def _with(snap, **changes):
@@ -149,27 +154,33 @@ def test_tampered_snapshots_are_rejected_or_their_bad_entries_dropped(tmp_path):
 
 
 def test_a_directory_only_root_can_read_reads_back(tmp_path):
-    """Regression: /etc/audit/plugins.d (root-only) made a real snapshot unreadable."""
+    """Regression: a root-only directory (/etc/audit/plugins.d) made a real snapshot unreadable. Such a
+    directory outside the configured places isn't read now; inside them it's a content-free marker."""
     snap, _ = _snapshot(tmp_path)
-    snap["inventory"]["resources"].append({"kind": "config-dir", "id": "/etc/audit/plugins.d", "provider": "fs",
-                                           "scope": "system", "classification": "candidate", "status": "unowned",
-                                           "evidence": [], "attrs": {}})
-    locked = tmp_path / "root" / "etc" / "audit" / "plugins.d"
-    locked.mkdir(parents=True)
-    os.chmod(locked, 0)
+    for ident in ("/etc/audit/plugins.d", "/etc/cups"):
+        snap["inventory"]["resources"].append({"kind": "config-dir", "id": ident, "provider": "fs",
+                                               "scope": "system", "classification": "candidate",
+                                               "status": "unowned", "evidence": [], "attrs": {}})
+    locked = [tmp_path / "root" / "etc" / "audit" / "plugins.d", tmp_path / "root" / "etc" / "cups"]
+    for d in locked:
+        d.mkdir(parents=True)
+        os.chmod(d, 0)
     try:
-        etc = S.read_etc(["/etc/audit/plugins.d"], tmp_path / "root")
+        etc = S.read_etc(["/etc/audit/plugins.d", "/etc/cups"], tmp_path / "root")
     finally:
-        os.chmod(locked, 0o755)
+        for d in locked:
+            os.chmod(d, 0o755)
+    assert "/etc/audit/plugins.d" not in etc
     if os.geteuid() != 0:
-        assert etc["/etc/audit/plugins.d"]["files"] == {".": {"skipped": "only root can read it"}}
+        assert etc["/etc/cups"]["files"] == {".": {"skipped": "only root can read it"}}
     snap["etc"] = etc
     path = tmp_path / "s.sameish"
     S.write(path, snap)
     back = S.read(path)
-    assert back["dropped"] == [] and "/etc/audit/plugins.d" in back["etc"]
+    assert back["dropped"] == []
     if os.geteuid() != 0:
-        assert S.find_file(back, "/etc/audit/plugins.d") == "/etc/audit/plugins.d was not captured: only root can read it"
+        assert S.find_file(back, "/etc/cups") == "/etc/cups was not captured: only root can read it"
+    assert "/etc/audit/plugins.d" in "\n".join(S.listing(back))  # listed by name, not captured
 
 
 def test_unreadable_or_foreign_files_are_not_snapshots(tmp_path):
@@ -270,7 +281,7 @@ def test_secrets_inside_an_etc_directory_are_skipped_file_by_file(tmp_path):
     assert "b64" in files["NetworkManager.conf"]
     assert files["system-connections"]["skipped"].startswith("excluded:")
     assert not any("home.nmconnection" in rel for rel in files)  # never even listed
-    assert etc["/etc/shadow"]["files"][""]["skipped"].startswith("excluded:")
+    assert "/etc/shadow" not in etc  # not even considered
 
 
 def test_root_etc_reader_reads_only_canonical_etc_paths():
@@ -282,28 +293,29 @@ def test_root_etc_reader_reads_only_canonical_etc_paths():
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything; the root-only path needs a user")
 def test_sudo_reads_what_the_user_could_not(tmp_path):
     home, root = _home(tmp_path)
-    (root / "etc" / "locked.conf").write_text("Secret = no, just root-only\n")
-    os.chmod(root / "etc" / "locked.conf", 0)
+    (root / "etc" / "cups").mkdir()
+    (root / "etc" / "cups" / "printers.conf").write_text("<Printer office>\n")
+    os.chmod(root / "etc" / "cups" / "printers.conf", 0)
     inv = inspect(FixtureRunner({}, tools=set()), root=root, machine="x86_64", home=home).to_dict()
-    inv["resources"].append({"kind": "config-file", "id": "/etc/locked.conf", "provider": "fs", "scope": "system",
+    inv["resources"].append({"kind": "config-file", "id": "/etc/cups/printers.conf", "provider": "fs", "scope": "system",
                              "classification": "candidate", "status": "unowned", "evidence": [], "attrs": {}})
     machine = LocalMachine(home=home, root=root)
     asked = []
 
     def as_root(paths):
         asked.append(paths)
-        data = b"Secret = no, just root-only\n"
-        return {"/etc/locked.conf": {"kind": "file", "files": {"": {
+        data = b"<Printer office>\n"
+        return {"/etc/cups/printers.conf": {"kind": "file", "files": {"": {
             "b64": base64.b64encode(data).decode(), "mode": 0o600, "fp": fingerprint_bytes(data)}}}}
 
     snap = S.capture(inv, machine, root_reader=as_root)
-    assert asked == [["/etc/locked.conf"]] and "b64" in snap["etc"]["/etc/locked.conf"]["files"][""]
-    assert not any("locked.conf" in n for n in snap["notes"])
+    assert asked == [["/etc/cups/printers.conf"]] and "b64" in snap["etc"]["/etc/cups/printers.conf"]["files"][""]
+    assert not any("printers.conf" in n for n in snap["notes"])
     assert S.validate_snapshot(json.loads(json.dumps(snap)), "t")["dropped"] == []
 
     def declined(paths):
         raise S.ContentError("sudo read of /etc failed: a password is required")
 
     snap = S.capture(inv, machine, root_reader=declined)
-    assert snap["etc"]["/etc/locked.conf"]["files"][""] == {"skipped": "only root can read it"}
+    assert snap["etc"]["/etc/cups/printers.conf"]["files"][""] == {"skipped": "only root can read it"}
     assert any("sudo read of /etc failed" in n for n in snap["notes"])

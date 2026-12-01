@@ -53,6 +53,7 @@ NOT_INCLUDED = [
     "caches, logs and other generated files",
     "app data under ~/.local/share (except ~/.local/bin and Flatpak overrides), and Flatpak app data in ~/.var",
     "programs you installed by hand in ~/.local/bin (their names are kept; scripts are kept in full)",
+    "/etc changes outside the places people configure (listed by name: `sameish unpack FILE`)",
     "/etc files only root can read, unless you use --sudo",
 ]
 SKIPPED_CLASSES = {"sensitive", "generated"}
@@ -167,6 +168,9 @@ def _etc_excluded(path: str, is_dir: bool) -> str | None:
     return None
 
 
+_URL_PASSWORD = re.compile(rb"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@")
+
+
 def _etc_file(p: Path, st: os.stat_result) -> dict[str, Any]:
     if stat.S_ISLNK(st.st_mode):
         return {"link": os.readlink(p)}
@@ -180,12 +184,17 @@ def _etc_file(p: Path, st: os.stat_result) -> dict[str, Any]:
         return {"skipped": ROOT_ONLY}
     if PRIVATE_KEY.search(data):
         return {"skipped": "contains a private key; never copied"}
+    if _URL_PASSWORD.search(data):  # e.g. a CUPS DeviceURI like smb://user:password@host/printer
+        return {"skipped": "contains a password in a URL; never copied"}
     return {"b64": base64.b64encode(data).decode(), "mode": stat.S_IMODE(st.st_mode), "fp": fingerprint_bytes(data)}
 
 
 def read_etc(paths: list[str], root: Path) -> dict[str, Any]:
-    """Contents of /etc files (as this user can read them), never following symlinks or leaving the
-    filesystem. Kept in the snapshot for later: Sameish doesn't restore /etc by itself yet."""
+    """Contents of /etc files in the places people configure (rules.ETC_CONFIGURED), as this user can
+    read them, never following symlinks or leaving the filesystem. Other files aren't read at all.
+    Kept in the snapshot for later: Sameish doesn't restore /etc by itself yet."""
+    from .rules import etc_category, etc_may_hold_configured
+
     out: dict[str, Any] = {}
     count = 0
     for path in paths:
@@ -197,9 +206,13 @@ def read_etc(paths: list[str], root: Path) -> dict[str, Any]:
         except OSError:
             continue
         if not stat.S_ISDIR(st.st_mode):
+            if etc_category(path) is None:
+                continue
             why = _etc_excluded(path, False)
             out[path] = {"kind": "file", "files": {"": {"skipped": why} if why else _etc_file(p, st)}}
             count += 1
+            continue
+        if not etc_may_hold_configured(path):
             continue
         if why := _etc_excluded(path, True):
             out[path] = {"kind": "dir", "files": {UNREADABLE_DIR: {"skipped": why}}}
@@ -218,15 +231,19 @@ def read_etc(paths: list[str], root: Path) -> dict[str, Any]:
                 rel = f"{prefix}{e.name}"
                 why = _etc_excluded(f"{path}/{rel}", stat.S_ISDIR(est.st_mode))
                 if why:  # e.g. NetworkManager/system-connections inside an inventoried directory
-                    files[rel] = {"skipped": why}
+                    if etc_may_hold_configured(f"{path}/{rel}") or etc_category(f"{path}/{rel}"):
+                        files[rel] = {"skipped": why}
                     continue
                 if stat.S_ISDIR(est.st_mode):
-                    if est.st_dev == st.st_dev:
+                    if est.st_dev == st.st_dev and etc_may_hold_configured(f"{path}/{rel}"):
                         stack.append((Path(e.path), f"{rel}/"))
+                    continue
+                if etc_category(f"{path}/{rel}") is None:
                     continue
                 files[rel] = _etc_file(Path(e.path), est)
                 count += 1
-        out[path] = {"kind": "dir", "files": files}
+        if files:
+            out[path] = {"kind": "dir", "files": files}
     return out
 
 
@@ -459,8 +476,9 @@ def summary(snap: dict[str, Any]) -> list[str]:
         f"{count['package']} packages ({chosen} chosen by you), {count['flatpak-app']} Flatpak apps",
         f"{len(snap['settings'])} settings: {nfiles} files, {size / 1024 / 1024:.1f} MB",
         f"{len(snap['dconf'])} GSettings directories",
-        f"{sum(len(e['files']) for e in snap.get('etc', {}).values())} /etc files you changed or added "
-        f"({sum(1 for e in snap.get('etc', {}).values() for f in e['files'].values() if 'skipped' in f)} not readable)",
+        f"{sum(1 for e in snap.get('etc', {}).values() for f in e['files'].values() if 'skipped' not in f)} "
+        f"/etc files you changed in the places people configure "
+        f"({sum(1 for e in snap.get('etc', {}).values() for f in e['files'].values() if 'skipped' in f)} not captured)",
         f"{events} package history events",
     ]
 
@@ -482,8 +500,22 @@ def listing(snap: dict[str, Any]) -> list[str]:
             lines.append(f"  {ident}{note}" + (f"  [{skipped} not captured]" if skipped else ""))
         lines.append("")
 
+    from .rules import etc_category
+
     entries("Home settings:", snap["settings"])
-    entries("/etc:", snap.get("etc", {}))
+    etc = snap.get("etc", {})
+    by_category: dict[str, dict[str, Any]] = {}
+    for path, entry in etc.items():
+        cat = etc_category(path) or etc_category(path + "/x") or "Other"
+        by_category.setdefault(cat, {})[path] = entry
+    for cat in sorted(by_category):
+        entries(f"/etc, {cat}:", by_category[cat])
+    others = [p for p in etc_ids(inv) if p not in etc
+              and not any(p.startswith(c + "/") or c.startswith(p + "/") for c in etc)]
+    if others:
+        lines.append(f"Other /etc changes, listed only ({len(others)}):")
+        lines.extend(f"  {p}" for p in others)
+        lines.append("")
     if snap["dconf"]:
         lines.append("GSettings:")
         lines.extend(f"  {p}  ({len(v)} value{'s' if len(v) != 1 else ''})" for p, v in sorted(snap["dconf"].items()))
