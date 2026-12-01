@@ -29,6 +29,7 @@ from ..equivalence import Equivalences, family_of
 from ..content import REDACTED, compare_setting
 from ..session import (
     DecisionStore, Item, annotate_drift, apply_decisions, build_items, record_agreement, save_last_session,
+    stow_summary,
 )
 from ..transport import TransportError
 
@@ -87,6 +88,9 @@ class App:
                 "items": [dict(i.to_dict(), sub_decisions=subs.get(i.key, 0)) for i in self.items],
                 "same": {"home": self.cmp.home_same, "packages": self.cmp.packages_both,
                          "flatpak": self.cmp.flatpak_both},
+                "stow": stow_summary(self.cmp),
+                "unstow": [{"key": k, "side": "left" if d.get("machine") == self.cmp.left["machine_key"] else "right",
+                            "package": d.get("package")} for k, d in self.store.unstow_decisions()],
                 "notes": self.cmp.notes,
             }
 
@@ -204,6 +208,9 @@ class App:
         def run() -> None:
             try:
                 outcomes = apply_plan(plan, self.machines, allow_removals=allow_removals, echo=job["log"].append)
+                from ..apply import after_apply
+                with self.lock:
+                    after_apply(outcomes, self.store)
                 job["done"] = sum(1 for o in outcomes if o.ok)
                 job["failed"] = sum(1 for o in outcomes if not o.ok)
                 job["log"].append("Inspecting both machines again…")
@@ -267,9 +274,23 @@ class App:
             self.cmp.right["machine_key"] if source_side == "right" else None
         done = []
         with self.lock:
+            if action == "unstow":
+                # Stop managing a Stow package on one machine: only a package linked there.
+                pkg = payload.get("package")
+                side = source_side if source_side in ("left", "right") else None
+                if side is None or not isinstance(pkg, str) or pkg not in self.cmp.stow_linked[side]:
+                    raise ValueError("not a Stow package linked on that machine")
+                done.append(self.store.decide_unstow(source, pkg))
+                self.store.save()
+                self.last_plan = None
+                return {"done": done}
             for entry in payload.get("items", []):
                 key = entry.get("key") if isinstance(entry, dict) else None
                 if not isinstance(key, str):
+                    continue
+                if action == "clear" and key.startswith("unstow:"):
+                    if self.store.clear(key):
+                        done.append(key)
                     continue
                 if "#" in key:
                     base = self.by_key.get(key.split("#", 1)[0])
@@ -472,11 +493,14 @@ def make_handler(app: App, token: str, port_ref: list[int], launch: Launch | Non
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad json"})
             try:
                 if url.path == "/api/decide":
-                    if payload.get("action") not in ("use", "different", "ignore", "clear"):
+                    if payload.get("action") not in ("use", "different", "ignore", "clear", "unstow"):
                         return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad action"})
-                    if payload.get("action") == "use" and payload.get("source") not in ("left", "right"):
-                        return self._json(HTTPStatus.BAD_REQUEST, {"error": "use needs a source"})
-                    return self._json(HTTPStatus.OK, app.decide(payload))
+                    if payload.get("action") in ("use", "unstow") and payload.get("source") not in ("left", "right"):
+                        return self._json(HTTPStatus.BAD_REQUEST, {"error": "needs a machine"})
+                    try:
+                        return self._json(HTTPStatus.OK, app.decide(payload))
+                    except ValueError as exc:
+                        return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 if url.path == "/api/apply":
                     if payload.get("confirm") != "apply":
                         return self._json(HTTPStatus.BAD_REQUEST, {"error": "apply needs explicit confirmation"})

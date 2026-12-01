@@ -218,3 +218,27 @@ def test_peer_cannot_write_below_or_over_flatpak_overrides(tmp_path):
                            home, tmp_path / "b")
         assert not r["ok"], ident
     assert list(ov.iterdir()) == []
+
+
+def test_peer_unstow_request_cannot_copy_from_outside_the_package(tmp_path, monkeypatch):
+    """The helper's "unstow" op only replaces links it finds itself, whose targets are real files
+    inside the package; a request can't widen that."""
+    import json
+
+    from sameish.machine import serve_helper_request
+
+    home = tmp_path / "home"
+    pkg = home / ".dotfiles" / "evil" / ".config"
+    pkg.mkdir(parents=True)
+    (pkg / "shadow").symlink_to("/etc/hostname")  # a symlink inside the package, pointing out
+    (home / ".config").mkdir()
+    (home / ".config" / "shadow").symlink_to("../.dotfiles/evil/.config/shadow")
+    monkeypatch.setenv("HOME", str(home))
+    req = {"op": "unstow", "dir": "~/.dotfiles", "package": "evil",
+           "links": [{"path": "~/.config/shadow", "target": "../.dotfiles/evil/.config/shadow"}]}
+    res = serve_helper_request(json.dumps(req).encode())["result"]
+    assert res["ok"] is False and (home / ".config" / "shadow").is_symlink()
+    for bad in ({"dir": "~/../..", "package": "etc"}, {"dir": "~/.dotfiles", "package": "--adopt"},
+                {"links": "not a list"}):
+        res = serve_helper_request(json.dumps({**req, **bad}).encode())["result"]
+        assert res["ok"] is False

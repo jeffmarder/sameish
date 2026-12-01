@@ -10,6 +10,9 @@ Decisions are remembered per pair of machines (by machine key, not hostname):
             nothing applies it yet)
   different the difference is intentional; stays quiet until either side changes
   ignore    never show this item again
+
+Plus one decision that isn't about a difference: "unstow" (stop managing a Stow package on one
+machine), stored under the key "unstow:<package>@<machine key>".
 """
 
 from __future__ import annotations
@@ -218,8 +221,32 @@ class DecisionStore:
             record["source"] = source
         self.decisions[item.key] = record
 
+    def decide_unstow(self, machine_key: str, package: str) -> str:
+        from .machine import SAFE_NAME
+
+        if not SAFE_NAME.match(package):
+            raise ValueError("invalid Stow package name")
+        key = unstow_key(package, machine_key)
+        self.decisions[key] = {"action": "unstow", "machine": machine_key, "package": package,
+                               "at": datetime.now(UTC).isoformat(timespec="seconds")}
+        return key
+
+    def unstow_decisions(self) -> list[tuple[str, dict[str, Any]]]:
+        return sorted((k, d) for k, d in self.decisions.items() if d.get("action") == "unstow")
+
+    def forget_after_unstow(self, key: str) -> None:
+        """After a package stopped being managed by Stow: its decision is done, and "linked" is no
+        longer the agreed state (otherwise drift would suggest unlinking it on the other machine)."""
+        d = self.decisions.pop(key, None)
+        if d:
+            self.data.get("agreed", {}).pop(f"stow:{d['package']}", None)
+
     def clear(self, key: str) -> bool:
         return self.decisions.pop(key, None) is not None
+
+
+def unstow_key(package: str, machine_key: str) -> str:
+    return f"unstow:{package}@{machine_key}"
 
 
 def apply_decisions(items: list[Item], store: DecisionStore) -> None:
@@ -241,8 +268,14 @@ def apply_decisions(items: list[Item], store: DecisionStore) -> None:
 def save_last_session(cmp: Comparison, items: list[Item], base: Path | None = None) -> Path:
     path = _ensure_dir(base or state_dir()) / "last-session.json"
     write_private(path, json.dumps({"schema": "sameish.session/0", "left": cmp.left, "right": cmp.right,
-                                    "items": [i.to_dict() for i in items]}, indent=1))
+                                    "items": [i.to_dict() for i in items], "stow": stow_summary(cmp)}, indent=1))
     return path
+
+
+def stow_summary(cmp: Comparison) -> dict[str, Any]:
+    """Stow packages linked on each machine, for offering "stop using Stow"."""
+    return {side: {"packages": sorted(cmp.stow_linked[side]), "dirs": sorted(set(cmp.stow_linked[side].values()))}
+            for side in ("left", "right")}
 
 
 def load_last_session(base: Path | None = None) -> dict[str, Any]:

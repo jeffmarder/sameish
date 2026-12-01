@@ -24,8 +24,10 @@ DANGEROUS_UNITS = re.compile(
     r"^(debug-shell|rescue|emergency|getty@.*|serial-getty@.*|container-getty@.*|console-getty|"
     r"cockpit.*|telnet.*|rsh.*|rlogin.*|vnc.*|x11vnc.*|xrdp.*)\.?(service|socket|target)?$")
 
+# A Stow exit comes after file writes and key patches: those were planned against the Stow source.
 KIND_ORDER = ["package-install", "package-mark", "flatpak-install", "file-write", "file-delete", "keys-patch",
-              "stow-link", "service-enable", "stow-unlink", "service-disable", "flatpak-remove", "package-remove"]
+              "stow-link", "stow-exit", "service-enable", "stow-unlink", "service-disable", "flatpak-remove",
+              "package-remove"]
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
@@ -113,9 +115,11 @@ def build_plan(cmp, items: list[Item], decisions: dict[str, dict[str, Any]], inv
             _plan_program(plan, item, src)
 
     _plan_key_decisions(plan, by_key, decisions, side_of_key, inv)
+    _plan_unstow(plan, decisions, side_of_key, inv)
     _resolve_packages(plan, pkg_requests, inv, machines, refresh_metadata, equivalences)
     _probe_units_and_stow(plan, machines)
     _probe_flatpak(plan, machines, refresh_metadata)
+    _probe_unstow(plan, machines)
     plan.ops.sort(key=lambda o: (o.target, KIND_ORDER.index(o.kind) if o.kind in KIND_ORDER else 99, o.item))
     return plan
 
@@ -349,6 +353,62 @@ def _probe_units_and_stow(plan: Plan, machines: dict[str, Machine]) -> None:
                 o.reason = peer_text(a.get("error") or "unit not installed there (install its package first, then plan again)")
             elif o.kind == "stow-link" and a.get("ok") is not True:
                 o.status, o.reason = "blocked", peer_text(a.get("error", "stow check failed"))
+
+
+# --- stopping Stow ------------------------------------------------------------------------
+
+
+def _plan_unstow(plan: Plan, decisions, side_of_key, inv) -> None:
+    from .compare import linked_stow
+
+    for key, d in sorted(decisions.items()):
+        if d.get("action") != "unstow":
+            continue
+        side, pkg = side_of_key.get(d.get("machine")), d.get("package")
+        if side is None or not isinstance(pkg, str):
+            continue
+        stow_dir = linked_stow(inv[side]).get(pkg)
+        op = Op(key, side, "stow-exit", f"stop using Stow for {pkg}: replace its links with copies",
+                params={"dir": stow_dir, "package": pkg, "links": None})
+        if stow_dir is None:
+            op.status, op.reason = "blocked", f"{pkg} isn't linked with Stow there (anymore)"
+        elif not SAFE_NAME.match(pkg):
+            op.status, op.reason = "blocked", "unexpected Stow package name"
+        plan.ops.append(op)
+
+
+def _probe_unstow(plan: Plan, machines: dict[str, Machine]) -> None:
+    """Each machine lists the package's links itself; the list is what apply will expect."""
+    from .content import canonical_home_id
+
+    for side in ("left", "right"):
+        ops = [o for o in plan.ops if o.target == side and o.status == "ready" and o.kind == "stow-exit"]
+        if not ops:
+            continue
+        try:
+            answers = machines[side].probe([{"kind": "stow-links", "dir": o.params["dir"],
+                                             "package": o.params["package"]} for o in ops])
+        except Exception as exc:
+            answers = [{"error": str(exc)}] * len(ops)
+        if not isinstance(answers, list) or len(answers) != len(ops):
+            answers = [{"error": "the machine didn't answer every check; plan again"}] * len(ops)
+        for o, a in zip(ops, answers, strict=True):
+            a = a if isinstance(a, dict) else {}
+            links = a.get("links")
+            if a.get("ok") is not True:
+                o.status, o.reason = "blocked", peer_text(a.get("error") or "couldn't list the package's links")
+            elif not isinstance(links, list) or not all(
+                    isinstance(x, dict) and canonical_home_id(x.get("path")) and isinstance(x.get("target"), str)
+                    for x in links):
+                o.status, o.reason = "blocked", "the machine gave an unexpected answer"
+            elif not links:
+                o.status, o.reason = "blocked", "none of its links were found there"
+            else:
+                o.params["links"] = [{"path": x["path"], "target": x["target"], "kind": str(x.get("kind"))}
+                                     for x in links]
+                names = ", ".join(peer_text(x["path"], 80) for x in links[:3]) + (" …" if len(links) > 3 else "")
+                o.summary = (f"stop using Stow for {o.params['package']}: replace {len(links)} "
+                             f"link{'s' if len(links) != 1 else ''} with copies ({names})")
 
 
 # --- programs in ~/.local/bin ------------------------------------------------------------

@@ -173,9 +173,31 @@ shipped or inferred.
 A setting reached through a GNU Stow link is compared by its source's content, so it
 lines up with a plain copy on the other machine. Links are followed only when their
 target is a real path inside your home, with no further symlinks. The UI tags such
-settings ("Stow on archlinux") and names the package and source. Writes to a
+settings ("Stow on laptop") and names the package and source. Writes to a
 Stow-managed side go to the source file in your dotfiles repo (reviewable with
 `git diff`), never through the link. Deleting Stow-managed files is left to you.
+
+### Stop using Stow
+
+When you'd rather let Sameish keep a package's settings same-ish, stop using Stow for
+it on a machine: from the Stow banner on a setting, the "Stow links" area, or
+`sameish decide unstow HOST PACKAGE`. It's planned like any other change. When it's
+applied, every link from that package becomes a real copy of the file or directory it
+points to, so nothing about the setting changes. Your dotfiles repo is left as it is;
+delete it when you're ready.
+
+- The machine finds the package's links itself, the way Stow owns them: for each
+  path in the package, the highest link that resolves to the same path in the
+  package. That includes folded directory links and links deeper than the home scan
+  looks. The plan lists them, and apply refuses if they changed since.
+- A link is only replaced when its target is a real path inside the package (no
+  further symlinks). Packages holding a secrets location (`~/.ssh`, credentials…)
+  are refused: unstow those by hand.
+- Each file is copied next to the link and moved over it, so the link itself is
+  replaced, never its target. A directory link is replaced by a copy of the directory;
+  if that fails, the link is put back.
+- Afterwards, "linked" is no longer the agreed state for that package, so the other
+  machine's links aren't flagged as drift with a suggestion to unlink them.
 
 ## Review sessions and decisions
 
@@ -248,7 +270,8 @@ probes. It asks:
   repoquery`, or with `--refresh-metadata`, a dnf metadata download);
 - where a Flatpak app would come from (see [Flatpak apps](#flatpak-apps));
 - whether the unit exists;
-- whether `stow --no` reports a conflict.
+- whether `stow --no` reports a conflict;
+- which links a Stow package has, when you stop using Stow for it.
 
 Each operation is ready, blocked (with the reason), needs review, or not possible.
 

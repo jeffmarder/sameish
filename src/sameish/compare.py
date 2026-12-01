@@ -219,6 +219,7 @@ class Comparison:
     home_stow: dict[str, tuple[dict | None, dict | None]] = field(default_factory=dict)  # Stow info per side
     stow_only_left: list[str] = field(default_factory=list)
     stow_only_right: list[str] = field(default_factory=list)
+    stow_linked: dict[str, dict[str, str]] = field(default_factory=lambda: {"left": {}, "right": {}})
     # Programs in ~/.local/bin (not scripts), by name; programs holds each side's record.
     programs_only_left: list[str] = field(default_factory=list)
     programs_only_right: list[str] = field(default_factory=list)
@@ -327,6 +328,19 @@ def _programs(inv: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
+def linked_stow(inv: dict[str, Any]) -> dict[str, str]:
+    """{package: Stow directory} for packages linked on a machine, from its inventory."""
+    from .content import canonical_home_id
+
+    out = {}
+    for r in inv.get("resources", []):
+        if r.get("status") == "stow-dir" and r.get("kind") == "config-dir" and canonical_home_id(r.get("id")):
+            for pkg in r.get("attrs", {}).get("linked_packages", []):
+                if isinstance(pkg, str):
+                    out.setdefault(pkg, r["id"])
+    return out
+
+
 def _linked_stow_packages(inv: dict[str, Any]) -> set[str]:
     return {
         str(r["attrs"].get("package"))
@@ -397,8 +411,9 @@ def compare(left: dict[str, Any], right: dict[str, Any], equivalences=None) -> C
     return cmp
 
 
-def stow_info(r: dict[str, Any] | None) -> dict[str, Any] | None:
-    """How a home setting is managed by Stow on one machine, if at all."""
+def stow_info(r: dict[str, Any] | None, link_packages: dict[str, str] | None = None) -> dict[str, Any] | None:
+    """How a home setting is managed by Stow on one machine, if at all. link_packages maps each
+    Stow link (by id) to its package, to name the packages of links inside a directory."""
     if r is None:
         return None
     attrs = r.get("attrs", {})
@@ -407,8 +422,14 @@ def stow_info(r: dict[str, Any] | None) -> dict[str, Any] | None:
         return {"package": m.get("package"), "source": m.get("source"), "all": True}
     files = attrs.get("managed_files")
     if isinstance(files, dict) and files:
-        return {"files": sorted(files), "all": r.get("status") == "stow-managed"}
+        pkgs = sorted({p for link, p in (link_packages or {}).items() if link.startswith(r["id"] + "/")})
+        return {"files": sorted(files), "packages": pkgs, "all": r.get("status") == "stow-managed"}
     return None
+
+
+def _link_packages(inv: dict[str, Any]) -> dict[str, str]:
+    return {r["id"]: str(r["attrs"]["package"]) for r in inv["resources"]
+            if r["kind"] == "managed-link" and isinstance(r.get("attrs", {}).get("package"), str)}
 
 
 def content_fp(r: dict[str, Any] | None) -> str | None:
@@ -421,9 +442,10 @@ def content_fp(r: dict[str, Any] | None) -> str | None:
 
 def _compare_home(cmp: Comparison, left: dict[str, Any], right: dict[str, Any]) -> None:
     hl, hr = _home(left), _home(right)
+    ll, lr = _link_packages(left), _link_packages(right)
     for ident in sorted(set(hl) | set(hr)):
         cmp.home_fps[ident] = (content_fp(hl.get(ident)), content_fp(hr.get(ident)))
-        cmp.home_stow[ident] = (stow_info(hl.get(ident)), stow_info(hr.get(ident)))
+        cmp.home_stow[ident] = (stow_info(hl.get(ident), ll), stow_info(hr.get(ident), lr))
         if ident not in hr:
             cmp.home_only_left.append(ident)
         elif ident not in hl:
@@ -446,6 +468,7 @@ def _compare_home(cmp: Comparison, left: dict[str, Any], right: dict[str, Any]) 
     for n in set(pl) ^ set(pr):
         cmp.programs[n] = (pl.get(n), pr.get(n))
 
+    cmp.stow_linked = {"left": linked_stow(left), "right": linked_stow(right)}
     sl, sr = _linked_stow_packages(left), _linked_stow_packages(right)
     cmp.stow_only_left, cmp.stow_only_right = sorted(sl - sr), sorted(sr - sl)
     cmp.same.update({f"stow:{p}": "linked" for p in sl & sr})

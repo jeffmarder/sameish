@@ -134,7 +134,7 @@ sameish same arch:vulkan-radeon fedora:mesa-vulkan-drivers   # confirm a counter
 | Services | units you enabled | links in `/etc/systemd` |
 | Home | dotfiles and `~/.config` | content fingerprints; drill-down on demand |
 | Your programs | scripts and programs in `~/.local/bin` | scripts compared like settings; programs by name |
-| Stow | settings managed by GNU Stow | compared by their source file; writes go to the source |
+| Stow | settings managed by GNU Stow | compared by their source file; writes go to the source; stop using Stow per package when you like |
 
 What makes this machine *yours* is told apart from what came with it, using each
 distribution's own metadata. Installer choices (archinstall, Anaconda, image builds) and

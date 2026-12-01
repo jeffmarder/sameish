@@ -246,12 +246,12 @@ function renderHeader() {
     h("span", { class: "machine right" }, h("span", { class: "dot right" }), s.right.hostname, " ", h("small", {}, s.right.os_name)),
   );
   const n = (v) => s.items.filter((i) => i.view === v).length;
-  const planned = n("planned") + s.items.reduce((a, i) => a + (i.sub_decisions || 0), 0);
+  const planned = n("planned") + s.items.reduce((a, i) => a + (i.sub_decisions || 0), 0) + (s.unstow || []).length;
   $("planbtn").textContent = planned ? `Plan & apply (${planned})` : "Plan & apply";
   $("progress").replaceChildren(...[
     h("span", {}, h("b", {}, n("open")), " to review"),
     n("changed") ? h("span", {}, h("b", {}, n("changed")), " changed") : null,
-    h("span", {}, h("b", {}, n("planned")), " planned"),
+    h("span", {}, h("b", {}, n("planned") + (s.unstow || []).length), " planned"),
     h("span", {}, h("b", {}, s.same.home + s.same.packages + (s.same.flatpak || 0)), " already the same"),
   ].filter(Boolean));
 }
@@ -391,8 +391,68 @@ function stowBanners(item) {
       : [`${st.files.length} file${st.files.length === 1 ? "" : "s"} here: `, h("span", { class: "mono" }, st.files.join(", "))];
     return h("div", { class: `banner ${s}` }, h("span", { class: `dot ${s}`, style: "margin-top:5px" }),
       h("div", {}, h("b", {}, `Managed by Stow on ${sideName(s)}`), " — ", ...what,
-        h("div", {}, `Sameish compares the source's content. Changes on ${sideName(s)} are written to the source file in your dotfiles, never through the link; removing it is left to you.`)));
+        h("div", {}, `Sameish compares the source's content. Changes on ${sideName(s)} are written to the source file in your dotfiles, never through the link; removing it is left to you.`),
+        h("div", { class: "stowexit" }, ...(st.package ? [unstowControl(s, st.package)]
+          : (st.packages || []).length ? st.packages.map((p) => unstowControl(s, p))
+          : [h("button", { class: "ghost", onclick: openStowPanel }, "Stop using Stow…")]))));
   });
+}
+
+// ---------- stopping Stow ----------
+function unstowDecision(side, pkg) {
+  return (S.session.unstow || []).find((u) => u.side === side && u.package === pkg);
+}
+
+function unstowControl(side, pkg) {
+  const d = unstowDecision(side, pkg);
+  if (d) return h("span", {}, h("span", { class: `pill ${side}` }, "planned"),
+    ` Stop using Stow for “${pkg}” on ${sideName(side)}. `,
+    h("button", { class: "ghost", onclick: () => clearUnstow(d.key) }, "Clear"));
+  return h("button", { class: `use-${side}`, title: "Each link becomes a real copy of its file; your dotfiles repo is left as it is",
+    onclick: () => decideUnstow(side, pkg) }, `Stop using Stow for “${pkg}” on ${sideName(side)}`);
+}
+
+async function decideUnstow(side, pkg) {
+  try {
+    await api("/api/decide", { action: "unstow", source: side, package: pkg });
+    await reload(); render(); rerenderDetail();
+    toast(`Planned: stop using Stow for ${pkg} on ${sideName(side)}`);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function clearUnstow(key) {
+  try {
+    await api("/api/decide", { action: "clear", items: [{ key }] });
+    await reload(); render(); rerenderDetail();
+  } catch (e) { toast(e.message, true); }
+}
+
+function rerenderDetail() {
+  const item = S.selected && S.session.items.find((i) => i.key === S.selected);
+  renderDetail(item || null, item ? S.details.get(S.selected) || null : undefined);
+}
+
+function openStowPanel() {
+  S.area = "stow"; S.selected = null;
+  history.replaceState(null, "", location.pathname);
+  render(); renderDetail(null);
+}
+
+function stowPanel() {
+  const st = S.session.stow || {};
+  const box = h("div", { class: "card stowpanel" }, h("header", {}, "Stop using Stow"));
+  const body = h("div", { class: "body" }, h("p", { class: "note" },
+    "Each link in the package becomes a real copy of the file it points to, so the setting stays exactly as it is " +
+    "and Sameish keeps the machines same-ish from then on. Your dotfiles repo is left as it is; delete it when you're ready."));
+  for (const side of ["left", "right"]) {
+    const pkgs = (st[side] || {}).packages || [];
+    const row = h("div", { class: "stowside" }, h("h3", {}, h("span", { class: `dot ${side}` }), " ", sideName(side),
+      h("span", { class: "sub" }, pkgs.length ? ` — linked from ${(st[side].dirs || []).join(", ")}` : " — no Stow packages linked")));
+    for (const pkg of pkgs) row.append(h("div", { class: "stowpkg" }, unstowControl(side, pkg)));
+    body.append(row);
+  }
+  box.append(body);
+  return box;
 }
 
 function statement(item) {
@@ -456,6 +516,10 @@ async function select(key, focus = false) {
 
 function renderDetail(item, detail) {
   const pane = $("detail");
+  if (!item && S.area === "stow") {
+    pane.replaceChildren(h("div", { class: "dhead" }, h("h2", {}, "Stow")), stowPanel());
+    return;
+  }
   if (!item) {
     pane.replaceChildren(h("div", { class: "placeholder" }, h("div", { class: "big" }, "≈"),
       "Pick an item to see how the machines differ.",
@@ -497,6 +561,7 @@ function renderDetail(item, detail) {
   else if (item.area === "home") parts.push(...homeDetail(item, detail));
   else if (item.area === "package") parts.push(packageDetail(item, detail));
   else if (item.area === "flatpak") parts.push(flatpakDetail(item));
+  else if (item.area === "stow") parts.push(h("div", { class: "stowexit" }, unstowControl(sideOf(item), item.title)));
   else if (item.area === "bin") parts.push(h("div", { class: "card" }, h("header", {}, "Installed by hand"),
     h("div", { class: "body" }, h("ul", { class: "evidence" },
       h("li", {}, "Programs in ~/.local/bin are compared by name only, so a newer version on one machine isn't a difference."),
@@ -891,7 +956,8 @@ function opRow(o) {
       o.reason ? h("span", { class: "why" }, o.reason) :
       ["file-write", "keys-patch"].includes(o.kind) && o.params.source ?
         h("span", { class: "why" }, `from ${sideName(o.params.source)} · the current version is backed up first`) :
-      o.kind === "file-delete" ? h("span", { class: "why" }, "the current version is backed up first") : null,
+      o.kind === "file-delete" ? h("span", { class: "why" }, "the current version is backed up first") :
+      o.kind === "stow-exit" ? h("span", { class: "why" }, `the sources stay in ${o.params.dir}; nothing is deleted`) : null,
     o.command && o.kind !== "package-install" && o.status === "ready" ? h("span", { class: "cmd" }, `$ ${o.command}`) : null);
 }
 
@@ -965,6 +1031,7 @@ $("refresh").addEventListener("click", async () => {
     const hash = new URLSearchParams(location.hash.slice(1));
     if (hash.has("plan")) openPlan();
     else if (hash.get("item")) { S.view = "any"; render(); select(hash.get("item"), true); }
+    else if (AREAS.some(([a]) => a === hash.get("area"))) { S.area = hash.get("area"); render(); renderDetail(null); }
   }
   catch (e) { $("detail").replaceChildren(h("div", { class: "errors" }, e.message)); }
 })();

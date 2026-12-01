@@ -238,6 +238,9 @@ def probe(requests: list[dict[str, Any]], home: Path, root: Path = Path("/"),
             out.append({"exists": bool(_lines(runner.run(argv)))})
         elif kind == "stow":
             out.append(_probe_stow(req, home, runner))
+        elif kind == "stow-links":
+            from .stowexit import links_probe
+            out.append(links_probe(home, req))
         elif kind == "flatpak":
             from .providers.flatpak import find_source
             out.append(find_source(runner, req, refresh_metadata))
@@ -282,6 +285,10 @@ class Machine:
     def run_interactive(self, argv: list[str], privileged: bool) -> int:
         raise NotImplementedError
 
+    def unstow(self, stow_dir: str, package: str, links: list[dict[str, str]]) -> dict[str, Any]:
+        """Replace a Stow package's (planned) links with copies of their targets."""
+        raise NotImplementedError
+
     def home_path(self, rel: str) -> str:
         """How to name a path under this machine's home in a command line."""
         raise NotImplementedError
@@ -316,6 +323,10 @@ class LocalMachine(Machine):
 
     def write_files(self, ops):
         return write_files(ops, self.home, _state_backups(self.home))
+
+    def unstow(self, stow_dir, package, links):
+        from .stowexit import unstow
+        return unstow(self.home, stow_dir, package, links)
 
     def run_interactive(self, argv, privileged):
         cmd = (["sudo", "--"] if privileged else []) + argv
@@ -360,6 +371,9 @@ class RemoteMachine(Machine):
     def write_files(self, ops):
         return self._call({"op": "write_files", "ops": ops})
 
+    def unstow(self, stow_dir, package, links):
+        return self._call({"op": "unstow", "dir": stow_dir, "package": package, "links": links})
+
     def run_interactive(self, argv, privileged):
         cmd = (["sudo", "--"] if privileged else []) + argv
         # -t: a terminal for sudo's password prompt. The command string is built only from
@@ -395,4 +409,8 @@ def serve_helper_request(payload: bytes) -> dict[str, Any]:
         return {"result": m.read_raw([str(i) for i in req.get("ids", [])])}
     if op == "write_files":
         return {"result": m.write_files(req.get("ops", []))}
+    if op == "unstow":
+        links = req.get("links")
+        return {"result": m.unstow(str(req.get("dir", "")), str(req.get("package", "")),
+                                   links if isinstance(links, list) else [])}
     return {"error": f"unknown helper op {op!r}"}

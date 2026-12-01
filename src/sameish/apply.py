@@ -172,6 +172,8 @@ def apply_plan(plan: Plan, machines: dict[str, Machine], allow_removals: bool = 
                 ok = _apply_file(op, plan, machines, side, echo, outcomes)
             elif op.kind == "keys-patch":
                 ok = _apply_keys(op, plan, machines, side, echo, outcomes)
+            elif op.kind == "stow-exit":
+                ok = _apply_unstow(op, machine, echo, outcomes)
             else:
                 ok = _run_command(op, machine, echo, outcomes, [op])
             if not ok:
@@ -192,6 +194,31 @@ def _run_command(op: Op, machine: Machine, echo, outcomes, members: list[Op]) ->
     outcomes.extend(Outcome(m, ok, "" if ok else f"exit status {rc}") for m in members)
     echo("  done" if ok else f"  failed (exit status {rc})")
     return ok
+
+
+def _apply_unstow(op: Op, machine: Machine, echo, outcomes) -> bool:
+    links = op.params.get("links") or []
+    res = machine.unstow(op.params.get("dir") or "", op.params.get("package") or "", links)
+    res = res if isinstance(res, dict) else {"ok": False, "error": "unexpected answer"}
+    if res.get("ok") is True:
+        outcomes.append(Outcome(op, True))
+        echo(f"✓ {op.summary}  (the sources stay in {op.params.get('dir')})")
+        return True
+    from .plan import peer_text
+    done = res.get("replaced") or []
+    msg = peer_text(res.get("error", "failed")) + (f" ({len(done)} link(s) already replaced)" if done else "")
+    outcomes.append(Outcome(op, False, msg))
+    echo(f"✗ {op.summary}: {msg}")
+    return False
+
+
+def after_apply(outcomes: list[Outcome], store) -> None:
+    """Bookkeeping once changes are made: a finished Stow exit is no longer a decision, and "linked"
+    is no longer the agreed state for that package."""
+    for o in outcomes:
+        if o.ok and o.op.kind == "stow-exit":
+            store.forget_after_unstow(o.op.item)
+    store.save()
 
 
 def _apply_file(op: Op, plan: Plan, machines, side, echo, outcomes) -> bool:

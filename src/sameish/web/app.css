@@ -332,3 +332,12 @@ button.primary[disabled] { opacity: .35; }
 .modal h3 { margin: 0 0 10px; font-size: 17px; }
 .modal ul { margin: 8px 0 16px; padding-left: 20px; color: var(--muted); font-size: 13.5px; }
 .modal .row-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Stopping Stow */
+.stowexit { margin-top: 8px; }
+.banner .stowexit button { font-size: 13px; padding: 4px 10px; }
+.stowpanel .stowside { padding: 10px 0; border-top: 1px solid var(--line-2); }
+.stowpanel .stowside:first-of-type { border-top: 0; }
+.stowpanel h3 { margin: 0 0 8px; font-size: 14px; }
+.stowpanel h3 .sub { font-weight: 400; color: var(--muted); }
+.stowpanel .stowpkg { margin: 6px 0 6px 16px; }

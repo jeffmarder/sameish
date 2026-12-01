@@ -59,11 +59,13 @@ def main(argv: list[str] | None = None) -> int:
         "decide",
         help="record what to do about items from the last comparison",
         description="Actions: 'use HOST ITEM...' (make the same; HOST has the wanted version), "
-        "'different ITEM...' (intentional difference), 'ignore ITEM...', 'clear ITEM...'. "
+        "'different ITEM...' (intentional difference), 'ignore ITEM...', 'clear ITEM...', "
+        "'unstow HOST PACKAGE...' (stop managing a Stow package on HOST: its links become copies; "
+        "the dotfiles repo is left as it is). "
         "ITEM is a key (package:fd), a title (fd, htop), or a unique key suffix.",
     )
-    p_decide.add_argument("action", choices=["use", "different", "ignore", "clear"])
-    p_decide.add_argument("args", nargs="+", metavar="ITEM", help="for 'use': HOST first, then items")
+    p_decide.add_argument("action", choices=["use", "different", "ignore", "clear", "unstow"])
+    p_decide.add_argument("args", nargs="+", metavar="ITEM", help="for 'use' and 'unstow': HOST first")
 
     sub.add_parser("decisions", help="list decisions for the machines in the last comparison")
 
@@ -211,8 +213,10 @@ def _compare(args) -> int:
     store.save()
     save_last_session(result, items)
     if args.json:
+        from .session import stow_summary
         json.dump({"schema": "sameish.session/0", "left": result.left, "right": result.right,
-                   "items": [i.to_dict() for i in items], "notes": result.notes}, sys.stdout, indent=2)
+                   "items": [i.to_dict() for i in items], "notes": result.notes, "stow": stow_summary(result)},
+                  sys.stdout, indent=2)
         sys.stdout.write("\n")
     else:
         sys.stdout.write(render_session(result, items, show_all=args.all))
@@ -230,6 +234,8 @@ def _decide(args) -> int:
     left, right = last["left"], last["right"]
     queries = list(args.args)
     source = None
+    if args.action == "unstow":
+        return _decide_unstow(left, right, queries, last)
     if args.action == "use":
         host = queries.pop(0)
         matches = [s for s in (left, right) if host in (s["hostname"], s["machine_key"])]
@@ -243,6 +249,9 @@ def _decide(args) -> int:
     store = DecisionStore.for_peers(left, right)
     status = 0
     for q in queries:
+        if args.action == "clear" and q.startswith("unstow:"):
+            print(f"{q}: {'cleared' if store.clear(q) else 'no decision'}")
+            continue
         found = resolve(last["items"], q)
         if len(found) != 1:
             what = "no item" if not found else "ambiguous: " + ", ".join(i["key"] for i in found[:6])
@@ -256,6 +265,32 @@ def _decide(args) -> int:
             store.decide(item, args.action, source)
             how = f"use {matches[0]['hostname']}'s version" if source else args.action
             print(f"{item.key}: {how}")
+    store.save()
+    return status
+
+
+def _decide_unstow(left, right, queries, last) -> int:
+    from .session import DecisionStore
+
+    host = queries.pop(0) if queries else ""
+    side = next((s for s in ("left", "right") if host in (last[s]["hostname"], last[s]["machine_key"])), None)
+    if host == "local":
+        side = "left"
+    if side is None or not queries:
+        print(f"sameish: usage: sameish decide unstow {left['hostname']}|{right['hostname']} PACKAGE...",
+              file=sys.stderr)
+        return 2
+    linked = set(last.get("stow", {}).get(side, {}).get("packages", []))
+    store = DecisionStore.for_peers(left, right)
+    status = 0
+    for pkg in queries:
+        if pkg not in linked:
+            print(f"sameish: {pkg}: not a Stow package linked on {last[side]['hostname']}"
+                  + (f" (linked: {', '.join(sorted(linked))})" if linked else ""), file=sys.stderr)
+            status = 1
+            continue
+        key = store.decide_unstow(last[side]["machine_key"], pkg)
+        print(f"{key}: stop using Stow on {last[side]['hostname']} (planned; see `sameish plan`)")
     store.save()
     return status
 
@@ -274,7 +309,9 @@ def _decisions() -> int:
     if not store.decisions:
         print("no decisions yet")
     for key, d in sorted(store.decisions.items()):
-        what = f"use {names.get(d.get('source'), '?')}'s version" if d["action"] == "use" else d["action"]
+        what = (f"use {names.get(d.get('source'), '?')}'s version" if d["action"] == "use"
+                else f"stop using Stow on {names.get(d.get('machine'), '?')}" if d["action"] == "unstow"
+                else d["action"])
         print(f"{key:<50} {what:<28} {d['at'][:10]}")
     return 0
 
@@ -337,6 +374,8 @@ def _plan_or_apply(args) -> int:
         print("Nothing changed.")
         return 0
     outcomes = apply_plan(plan, machines, allow_removals=args.allow_removals)
+    from .apply import after_apply
+    after_apply(outcomes, store)
     ok = sum(1 for o in outcomes if o.ok)
     failed = [o for o in outcomes if not o.ok]
     print(f"\n{ok} done, {len(failed)} failed." + (" Run `sameish compare` to see where things stand." if outcomes else ""))
