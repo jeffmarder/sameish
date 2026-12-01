@@ -70,6 +70,8 @@ near-identical description. It also tells you plainly when something can't be
 reconciled: it's specific to one distribution (paru, reflector, rpmconf) or the other
 distribution doesn't package it. When metadata can't tell (`vulkan-radeon` vs
 `mesa-vulkan-drivers`), you confirm the counterpart once and Sameish remembers it.
+Flatpak apps are simpler: an app ID is the same everywhere, so Sameish only checks that the
+other machine has a remote with the same URL that offers it.
 
 ![fd on Arch is installable as fd-find on Fedora](docs/screenshots/package.png)
 
