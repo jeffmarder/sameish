@@ -181,7 +181,19 @@ def render(inv: Inventory, show_all: bool = False, width: int | None = None) -> 
     section(f"Services enabled, probably by you ({len(svc)})", _path_table(svc))
 
     # Home configuration
-    home = [r for r in rs if r.scope == "user" and r.provider != "flatpak"]
+    local_bin = [r for r in rs if r.scope == "user" and (r.kind == "program" or r.status == "script")]
+    body = []
+    scripts = [r for r in local_bin if r.status == "script"]
+    programs = [r for r in local_bin if r.kind == "program"]
+    if scripts:
+        body.append(f"  Scripts ({len(scripts)}), compared and copied like settings:")
+        body.extend(_wrapped([r.id.removeprefix("~/.local/bin/") for r in scripts], width, "    "))
+    if programs:
+        body.append(f"  Programs ({len(programs)}), compared by name only:")
+        body.extend(_wrapped([r.id.removeprefix("~/.local/bin/") for r in programs], width, "    "))
+    section(f"Your programs in ~/.local/bin ({len(local_bin)})", body)
+
+    home = [r for r in rs if r.scope == "user" and r.provider != "flatpak" and r not in local_bin]
     managed = [r for r in home if r.kind == "managed-link"]
     if managed:
         by_pkg: dict[tuple[str, str], list[Resource]] = {}
@@ -388,7 +400,9 @@ def render_session(cmp, items, show_all: bool = False, width: int | None = None)
     if cmp.home_same:
         out.append(f"  Same on both: {cmp.home_same}")
 
-    for area, title, prefix in (("flatpak", "Flatpak apps installed", "only-"), ("service", "Services enabled", "only-"),
+    for area, title, prefix in (("flatpak", "Flatpak apps installed", "only-"),
+                                ("bin", "Programs in ~/.local/bin (compared by name)", "only-"),
+                                ("service", "Services enabled", "only-"),
                                 ("stow", "Stow packages linked", "linked-only-")):
         g = [i for i in visible if i.area == area]
         body = []

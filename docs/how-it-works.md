@@ -8,7 +8,7 @@ differences are classified, and what apply does.
 ```sh
 sameish inspect          # human summary; hides machine-specific, generated, sensitive items
 sameish inspect --all    # include hidden categories
-sameish inspect --json   # versioned inventory (schema sameish.inventory/1)
+sameish inspect --json   # versioned inventory (schema sameish.inventory/2)
 sameish inspect --no-home  # skip home directory discovery
 sameish ui HOST          # review in your browser (local web UI, like fish_config)
 sameish compare HOST     # this machine vs an SSH host (nothing installed there)
@@ -83,6 +83,15 @@ directories.
     are excluded without being read.
   - Everything else is **unclassified**: present, but without a baseline to tell
     your changes from app defaults. It is never labelled a customization.
+- **Your programs in `~/.local/bin`** (runs on any distro): direct entries only.
+  - **Scripts** (text files starting with `#!`, up to 1 MB) are compared and copied
+    like settings: content diff, redaction, a backup before writing, and the
+    executable bit kept (never setuid). A script linked from a Stow package is
+    compared by its source.
+  - **Programs** (binaries, and links such as a self-updating install's
+    `~/.local/bin/x -> ~/.local/share/x/versions/…`) are compared by name only, so a
+    newer version isn't a difference. Sameish can't tell how a program was installed,
+    so it never copies or removes one; the plan says so.
 - **Flatpak apps** (runs on any distro): `flatpak list --app` and `flatpak remotes`
   for the user and system installations. Runtimes are left out, like package
   dependencies. Each app records its remote, that remote's URL, its branch and
@@ -273,10 +282,10 @@ time:
   daemon rewriting its own state, can be misattributed.
 - Original package file contents are not recovered.
 - Home: there are no per-app baselines, so on a single machine most `~/.config` content
-  is unclassified. `~/.local`, Flatpak app data (`~/.var/app`) and GSettings/dconf
-  values are not inspected.
+  is unclassified. `~/.local` (apart from `~/.local/bin`), Flatpak app data
+  (`~/.var/app`) and GSettings/dconf values are not inspected.
 - Not yet inspected: systemd runtime state/presets/masks, hardware/environment facts,
-  software installed outside the package manager (`~/.local/bin`, cargo, npm, uv tool, mise),
-  Flatpak permission overrides (`flatpak override`).
+  software installed by other tools (cargo, pipx, npm, uv tool, mise), Flatpak
+  permission overrides (`flatpak override`).
 - Account and group changes (`/etc/passwd`, `/etc/group`) are hidden as machine-specific
   until there is a proper model for them.

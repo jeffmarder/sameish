@@ -21,8 +21,9 @@ from .runner import Runner
 NOT_YET = [
     "systemd services beyond enablement links in /etc (runtime state, presets, masks)",
     "hardware and environment facts",
-    "home: files below the first level of the config directory, ~/.local, Flatpak app data and GSettings values",
-    "software installed outside the package manager (~/.local/bin, cargo, npm, uv tool, mise)",
+    "home: files below the first level of the config directory, ~/.local (except ~/.local/bin), "
+    "Flatpak app data and GSettings values",
+    "software installed by other tools (cargo, pipx, npm, uv tool, mise)",
     "Arch: owned /etc files outside package backup lists (pacman -Qkk not run)",
 ]
 

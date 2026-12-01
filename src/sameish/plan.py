@@ -109,6 +109,8 @@ def build_plan(cmp, items: list[Item], decisions: dict[str, dict[str, Any]], inv
             _plan_stow(plan, item, src, inv)
         elif item.area == "flatpak":
             _plan_flatpak(plan, item, src)
+        elif item.area == "bin":
+            _plan_program(plan, item, src)
 
     _plan_key_decisions(plan, by_key, decisions, side_of_key, inv)
     _resolve_packages(plan, pkg_requests, inv, machines, refresh_metadata, equivalences)
@@ -347,6 +349,21 @@ def _probe_units_and_stow(plan: Plan, machines: dict[str, Machine]) -> None:
                 o.reason = peer_text(a.get("error") or "unit not installed there (install its package first, then plan again)")
             elif o.kind == "stow-link" and a.get("ok") is not True:
                 o.status, o.reason = "blocked", peer_text(a.get("error", "stow check failed"))
+
+
+# --- programs in ~/.local/bin ------------------------------------------------------------
+
+
+def _plan_program(plan: Plan, item: Item, src: str) -> None:
+    """Programs installed by hand can't be reproduced from what Sameish sees, so it says so."""
+    side = "left" if item.state.endswith("left") else "right"
+    if src == side:
+        plan.ops.append(Op(item.key, other(side), "program-install", f"install {item.title} in ~/.local/bin",
+                           status="unsupported",
+                           reason="installed by hand; Sameish doesn't copy programs, install it the same way there"))
+    else:
+        plan.ops.append(Op(item.key, side, "program-remove", f"remove ~/.local/bin/{item.title}",
+                           destructive=True, status="unsupported", reason="installed by hand; remove it by hand"))
 
 
 # --- Flatpak ------------------------------------------------------------------------------

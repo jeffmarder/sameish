@@ -1,10 +1,11 @@
 """Bounded, read-only discovery of home configuration.
 
-Scans only the top level of $HOME and the entries of $XDG_CONFIG_HOME (default
-~/.config). Directories are summarised (file count, newest change) without
+Scans only the top level of $HOME, the entries of $XDG_CONFIG_HOME (default
+~/.config) and the entries of ~/.local/bin. Directories are summarised (file count, newest change) without
 being listed. Never follows symlinks, never crosses filesystems, stops early
 inside browser/Electron profiles, and reads file contents only to compare a
-dotfile with its /etc/skel original (by digest, nothing stored).
+dotfile with its /etc/skel original (by digest, nothing stored) and to tell a
+script in ~/.local/bin from a program (its first bytes).
 
 Resource ids use "~/" so they are comparable across machines and users.
 """
@@ -27,6 +28,8 @@ C = Classification
 DIR_COUNT_LIMIT = 10_000
 DIGEST_FILE_LIMIT = 500  # per directory
 DIGEST_SIZE_LIMIT = 1_000_000  # bytes; larger files are compared by size only
+LOCAL_BIN = ".local/bin"
+SCRIPT_PEEK = 8192  # bytes read to tell a script ("#!", text) from a program
 
 # Presence of any of these inside a directory marks a browser/Electron profile:
 # cookies, tokens and caches, not settings worth comparing.
@@ -125,6 +128,9 @@ HOME_RULES: tuple[Rule, ...] = (
     Rule("~/.config/pulse/", C.GENERATED, "PulseAudio runtime state"),
     # Caches, toolchains and application data: not configuration.
     Rule("~/.cache/", C.GENERATED, "cache"),
+    # Your own programs and scripts: direct entries only (first match wins, so nesting is refused first).
+    Rule("~/.local/bin/*/*", C.GENERATED, "below the first level of ~/.local/bin (not scanned)"),
+    Rule("~/.local/bin/*", C.CANDIDATE, "your programs and scripts"),
     Rule("~/.local/", C.GENERATED, "application data (not scanned yet)"),
     Rule("~/.var/", C.GENERATED, "Flatpak application data"),
     Rule("~/.steam/", C.GENERATED, "Steam installation"),
@@ -381,6 +387,7 @@ def scan_home(home: Path, root: Path = Path("/"), config_home: Path | None = Non
         scan.coverage.notes.append(f"{ctx.tilde(config_home)} not readable")
     for entry in cfg_entries:
         visit(Path(entry.path), in_config=True)
+    _scan_local_bin(scan, ctx, counts)
 
     for r in scan.resources:
         if r.attrs.get("stow_dir"):
@@ -400,10 +407,71 @@ def scan_home(home: Path, root: Path = Path("/"), config_home: Path | None = Non
             if unlinked:
                 r.evidence.append(f"packages not linked here: {', '.join(unlinked)}")
     scan.coverage.notes.append(
-        "home: top-level dot entries and the first level of the config directory only; "
-        "other files are not listed"
+        "home: top-level dot entries, the first level of the config directory and the entries of "
+        "~/.local/bin only; other files are not listed"
     )
     return scan
+
+
+def is_script(path: Path, st: os.stat_result) -> bool:
+    """A text file starting with "#!", small enough to review and copy."""
+    if not stat.S_ISREG(st.st_mode) or st.st_size > DIGEST_SIZE_LIMIT:
+        return False
+    try:
+        with path.open("rb") as f:
+            head = f.read(SCRIPT_PEEK)
+    except OSError:
+        return False
+    return head.startswith(b"#!") and b"\0" not in head
+
+
+def _scan_local_bin(scan: HomeScan, ctx: _Ctx, counts: dict[str, int]) -> None:
+    """~/.local/bin: scripts are compared and copied like settings; programs (binaries, links to
+    self-updating installs) are compared by name only and never copied."""
+    bin_dir = ctx.home / LOCAL_BIN
+    try:
+        if not stat.S_ISDIR(os.lstat(bin_dir).st_mode):
+            return  # absent, or a symlink (Stow-folded): not walked
+        entries = sorted(os.scandir(bin_dir), key=lambda e: e.name)
+    except OSError:
+        return
+    counts.setdefault("local_bin_scripts", 0)
+    counts.setdefault("local_bin_programs", 0)
+    for entry in entries:
+        path = Path(entry.path)
+        ident = ctx.tilde(path)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        rule = classify(ident, stat.S_ISDIR(st.st_mode), HOME_RULES)
+        if rule is None or rule.classification != C.CANDIDATE:
+            continue  # backups, logs, nested paths: excluded by rule
+        if stat.S_ISLNK(st.st_mode):
+            managed = _managed(ctx, path, os.readlink(path))
+            if managed:  # a Stow link: compared by its source, like any Stow-managed setting
+                counts["managed_links"] += 1
+                scan.resources.append(managed)
+                found = stow_target(ctx.home, path)
+                if found:
+                    _comparable_managed(scan, ctx, ident, found)
+                continue
+            counts["local_bin_programs"] += 1
+            scan.resources.append(_res("program", ident, C.CANDIDATE, "link",
+                                       ["link in ~/.local/bin (often a self-updating install); compared by name"],
+                                       target=os.readlink(path)))
+        elif is_script(path, st):
+            counts["local_bin_scripts"] += 1
+            attrs = {"size": st.st_size, "modified": mtime_iso(st.st_mtime)}
+            with contextlib.suppress(OSError):
+                attrs["fingerprint"] = fingerprint_file(path, st)
+            scan.resources.append(_res("config-file", ident, C.CANDIDATE, "script",
+                                       ["script in ~/.local/bin; usually written by you"], **attrs))
+        elif stat.S_ISREG(st.st_mode):
+            counts["local_bin_programs"] += 1
+            scan.resources.append(_res("program", ident, C.CANDIDATE, "binary",
+                                       ["program in ~/.local/bin, installed by hand; compared by name"],
+                                       size=st.st_size, modified=mtime_iso(st.st_mtime)))
 
 
 def _untilde(ctx: _Ctx, ident: str) -> Path:

@@ -31,7 +31,7 @@ STATE_SCHEMA = "sameish.decisions/0"
 @dataclass
 class Item:
     key: str
-    area: str  # "package", "home", "service", "stow", "flatpak"
+    area: str  # "package", "home", "service", "stow", "flatpak", "bin"
     title: str
     state: str
     left: dict[str, Any] | None
@@ -96,6 +96,15 @@ def build_items(cmp: Comparison) -> list[Item]:
                 left={"linked": True} if side == "left" else None,
                 right={"linked": True} if side == "right" else None,
                 fingerprint=_fp("stow", mk[side], pkg),
+            ))
+
+    for side, names in (("left", cmp.programs_only_left), ("right", cmp.programs_only_right)):
+        for name in names:
+            value = cmp.programs.get(name, (None, None))[0 if side == "left" else 1] or {}
+            items.append(Item(
+                key=f"bin:{name}", area="bin", title=name, state=f"only-{side}",
+                left=value if side == "left" else None, right=value if side == "right" else None,
+                fingerprint=_fp("bin", mk[side], name),
             ))
 
     for side, apps in (("left", cmp.flatpak_only_left), ("right", cmp.flatpak_only_right)):
@@ -273,6 +282,8 @@ def _side_value(item: Item, side: str) -> str | None:
         return "linked"
     if item.area == "flatpak":
         return "installed"
+    if item.area == "bin":
+        return "present"
     return None
 
 

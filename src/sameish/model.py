@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-SCHEMA = "sameish.inventory/1"  # /1: Flatpak apps and remotes
+SCHEMA = "sameish.inventory/2"  # /1: Flatpak apps and remotes; /2: programs in ~/.local/bin
 
 
 class Classification(StrEnum):

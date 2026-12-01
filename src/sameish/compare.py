@@ -82,6 +82,8 @@ def validate(inv: Any, label: str) -> dict[str, Any]:
         for key in ("fingerprint", "target"):
             if attrs.get(key) is not None and not isinstance(attrs[key], str):
                 raise InventoryError(f"{label}: malformed {key} for {r['id']}")
+        if r["kind"] == "program" and not program_name(r["id"]):
+            raise InventoryError(f"{label}: unexpected program path {r['id']!r}")
         for name, ident in (attrs.get("managed_files") or {}).items():
             if not canonical_home_id(ident) or ("/" + name).find("/..") >= 0:
                 raise InventoryError(f"{label}: unexpected Stow path {ident!r}")
@@ -97,6 +99,15 @@ def validate(inv: Any, label: str) -> dict[str, Any]:
 
 
 FLATPAK_KINDS = ("flatpak-app", "flatpak-remote")
+LOCAL_BIN = "~/.local/bin/"
+
+
+def program_name(ident: Any) -> str | None:
+    """The name of a direct entry of ~/.local/bin, or None."""
+    if not isinstance(ident, str) or not ident.startswith(LOCAL_BIN):
+        return None
+    name = ident[len(LOCAL_BIN):]
+    return name if name and "/" not in name and name not in (".", "..") else None
 
 
 def _validate_flatpak(r: dict[str, Any], label: str) -> None:
@@ -208,6 +219,10 @@ class Comparison:
     home_stow: dict[str, tuple[dict | None, dict | None]] = field(default_factory=dict)  # Stow info per side
     stow_only_left: list[str] = field(default_factory=list)
     stow_only_right: list[str] = field(default_factory=list)
+    # Programs in ~/.local/bin (not scripts), by name; programs holds each side's record.
+    programs_only_left: list[str] = field(default_factory=list)
+    programs_only_right: list[str] = field(default_factory=list)
+    programs: dict[str, tuple[dict | None, dict | None]] = field(default_factory=dict)
     services_only_left: list[str] = field(default_factory=list)
     services_only_right: list[str] = field(default_factory=list)
     packages_only_left: list[str] | None = None
@@ -227,7 +242,7 @@ class Comparison:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "schema": "sameish.comparison/1",  # /1: Flatpak apps
+            "schema": "sameish.comparison/2",  # /1: Flatpak apps; /2: programs
             "left": self.left,
             "right": self.right,
             "home": {
@@ -238,6 +253,7 @@ class Comparison:
                 "same_partially_compared": self.home_same_partial,
             },
             "stow_packages": {"only_left": self.stow_only_left, "only_right": self.stow_only_right},
+            "programs": {"only_left": self.programs_only_left, "only_right": self.programs_only_right},
             "services": {"only_left": self.services_only_left, "only_right": self.services_only_right},
             "packages": {
                 "chosen_on_both": self.packages_both,
@@ -299,6 +315,16 @@ def _diff_setting(ident: str, a: dict[str, Any], b: dict[str, Any]) -> SettingDi
     if not (d.changed or d.only_left or d.only_right):
         return "partial" if d.partial else None
     return d
+
+
+def _programs(inv: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    out = {}
+    for r in inv["resources"]:
+        name = program_name(r["id"]) if r["kind"] == "program" else None
+        if name:
+            a = r.get("attrs", {})
+            out[name] = {"status": r.get("status"), "size": a.get("size"), "target": a.get("target")}
+    return out
 
 
 def _linked_stow_packages(inv: dict[str, Any]) -> set[str]:
@@ -412,6 +438,13 @@ def _compare_home(cmp: Comparison, left: dict[str, Any], right: dict[str, Any]) 
                 cmp.home_same_partial += 1
             else:
                 cmp.differing.append(d)
+
+    # Programs: by name only. Versions and install locations differ naturally; never copied.
+    pl, pr = _programs(left), _programs(right)
+    cmp.programs_only_left, cmp.programs_only_right = sorted(set(pl) - set(pr)), sorted(set(pr) - set(pl))
+    cmp.same.update({f"bin:{n}": "present" for n in set(pl) & set(pr)})
+    for n in set(pl) ^ set(pr):
+        cmp.programs[n] = (pl.get(n), pr.get(n))
 
     sl, sr = _linked_stow_packages(left), _linked_stow_packages(right)
     cmp.stow_only_left, cmp.stow_only_right = sorted(sl - sr), sorted(sr - sl)

@@ -141,6 +141,14 @@ HOME_FILES: dict[str, dict[str, str]] = {
         ".config/alacritty/alacritty.toml": "[font]\nsize = 11\n\n[window]\nopacity = 1.0\n",
     },
 }
+# ~/.local/bin: scripts (text) are compared like settings; programs by name only.
+LOCAL_BIN: dict[str, dict[str, bytes]] = {
+    "laptop": {"backup-notes": b"#!/bin/sh\nrsync -a --delete ~/notes/ /mnt/backup/notes/\n",
+               "jj": b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 64},
+    "desktop": {"backup-notes": b"#!/bin/sh\nset -e\nrsync -a ~/notes/ /mnt/backup/notes/\n",
+                "restart-sunshine": b"#!/bin/sh\nsystemctl --user restart sunshine\n"},
+}
+LOCAL_BIN_LINKS = {"desktop": {"ollama": "../share/ollama/bin/ollama"}}
 # The laptop's alacritty config is a Stow link into ~/.dotfiles.
 STOW_LINKS = {"laptop": {".config/alacritty/alacritty.toml": "../../.dotfiles/alacritty/.config/alacritty/alacritty.toml"}}
 # htop was agreed on the desktop's version; the laptop changed since (drift).
@@ -220,6 +228,12 @@ class DemoWorld:
             for rel, text in HOME_FILES[name].items():
                 (home / rel).parent.mkdir(parents=True, exist_ok=True)
                 (home / rel).write_text(text)
+            for prog, data in LOCAL_BIN[name].items():
+                (home / ".local" / "bin").mkdir(parents=True, exist_ok=True)
+                (home / ".local" / "bin" / prog).write_bytes(data)
+                (home / ".local" / "bin" / prog).chmod(0o755)
+            for prog, target in LOCAL_BIN_LINKS.get(name, {}).items():
+                (home / ".local" / "bin" / prog).symlink_to(target)
             for rel, target in STOW_LINKS.get(name, {}).items():
                 (home / rel).parent.mkdir(parents=True, exist_ok=True)
                 (home / rel).symlink_to(target)

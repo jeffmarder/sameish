@@ -56,7 +56,7 @@ function toast(msg, error = false) {
 
 // ---------- item vocabulary ----------
 const AREAS = [
-  ["all", "Everything"], ["drift", "Drifted since last sync"], ["package", "Packages"], ["irreconcilable", "↳ Can't reconcile"], ["flatpak", "Flatpak apps"], ["home", "Settings"],
+  ["all", "Everything"], ["drift", "Drifted since last sync"], ["package", "Packages"], ["irreconcilable", "↳ Can't reconcile"], ["flatpak", "Flatpak apps"], ["bin", "Programs"], ["home", "Settings"],
   ["service", "Services"], ["stow", "Stow links"],
 ];
 const VIEWS = [
@@ -113,17 +113,24 @@ function groupInfo(item) {
     if (s.startsWith("possible-on-")) return ["Possibly the same software", 5];
     if (s.startsWith("dependency-on-")) return ["Installed on both, chosen on one", 9];
   }
+  if (item.area === "home" && areaOf(item) === "bin") return s === "differs" ? ["Scripts that differ", 1] : [`Scripts only on ${sideName(side)}`, 2];
   if (item.area === "home") {
     if (s === "differs") return ["Different on each machine", 1];
     return [`Only on ${sideName(side)}`, 2];
   }
   if (item.area === "flatpak") return [`Only on ${sideName(side)}`, 1];
+  if (item.area === "bin") return [`Programs only on ${sideName(side)} — installed by hand`, 3];
   if (item.area === "service") return [`Enabled only on ${sideName(side)}`, 1];
   if (item.area === "stow") return [`Linked only on ${sideName(side)}`, 1];
   return [s, 99];
 }
 
-const AREA_LABEL = { package: "Packages", flatpak: "Flatpak apps", home: "Settings", service: "Services", stow: "Stow links" };
+const AREA_LABEL = { package: "Packages", flatpak: "Flatpak apps", bin: "Programs", home: "Settings", service: "Services", stow: "Stow links" };
+
+// Scripts in ~/.local/bin are home items (compared and copied like settings) but listed with programs.
+function areaOf(item) {
+  return item.area === "home" && item.title.startsWith("~/.local/bin/") ? "bin" : item.area;
+}
 
 // Where a Flatpak app is installed on one machine: "Bottles · flathub", plus "for your user" if so.
 function flatpakInstalls(item, side) {
@@ -208,7 +215,7 @@ function inArea(i, area) {
   if (area === "all") return true;
   if (area === "irreconcilable") return irreconcilable(i);
   if (area === "drift") return !!i.detail.drift;
-  return i.area === area;
+  return areaOf(i) === area;
 }
 
 function visibleItems() {
@@ -265,12 +272,12 @@ function renderList() {
     return;
   }
   const groups = new Map();
-  const AREA_RANK = { package: 0, flatpak: 1, home: 2, service: 3, stow: 4 };
+  const AREA_RANK = { package: 0, flatpak: 1, bin: 2, home: 3, service: 4, stow: 5 };
   for (const i of items) {
     const [label, rank] = groupInfo(i);
-    const g = (S.area === "all" ? AREA_LABEL[i.area] + " — " : "") + label;
+    const g = (S.area === "all" ? AREA_LABEL[areaOf(i)] + " — " : "") + label;
     // Drift since the last sync is what a returning user wants first, whatever the area.
-    if (!groups.has(g)) groups.set(g, { rank: (i.detail.drift ? -1000 : 0) + AREA_RANK[i.area] * 100 + rank, items: [] });
+    if (!groups.has(g)) groups.set(g, { rank: (i.detail.drift ? -1000 : 0) + AREA_RANK[areaOf(i)] * 100 + rank, items: [] });
     groups.get(g).items.push(i);
   }
   const out = [];
@@ -380,8 +387,14 @@ function statement(item) {
   const s = item.state, side = sideOf(item);
   const d = item.detail || {};
   switch (true) {
-    case s === "differs": return `This setting exists on both machines with different content.`;
+    case s === "differs": return `This ${areaOf(item) === "bin" ? "script" : "setting"} exists on both machines with different content.`;
+    case areaOf(item) === "bin" && item.area === "home": return `This script exists only on ${sideName(side)}.`;
     case item.area === "home": return `This setting exists only on ${sideName(side)}.`;
+    case item.area === "bin": {
+      const v = item[side] || {};
+      return `${item.title} is in ~/.local/bin only on ${sideName(side)}` +
+        (v.status === "link" ? `, as a link to ${v.target}.` : ", a program installed by hand.");
+    }
     case s.startsWith("only-") && item.area === "package": {
       const dest = sideName(other(side)), av = d.availability || {};
       const base = `Chosen on ${sideName(side)}; nothing providing it is installed on ${dest}. `;
@@ -453,10 +466,11 @@ function renderDetail(item, detail) {
     driftBanner(item),
     ...stowBanners(item),
     h("div", { class: "actions" },
-      h("button", { class: "use-left" + (on("use", "left") ? " on" : "") + (suggestedSide(item) === "left" ? " suggested" : ""),
+      // Programs installed by hand can't be copied or removed by Sameish: no "use" buttons.
+      item.area === "bin" ? null : h("button", { class: "use-left" + (on("use", "left") ? " on" : "") + (suggestedSide(item) === "left" ? " suggested" : ""),
         onclick: () => decide([item.key], "use", "left") },
         h("span", { class: "dot left" }), " ", labels.left),
-      h("button", { class: "use-right" + (on("use", "right") ? " on" : "") + (suggestedSide(item) === "right" ? " suggested" : ""),
+      item.area === "bin" ? null : h("button", { class: "use-right" + (on("use", "right") ? " on" : "") + (suggestedSide(item) === "right" ? " suggested" : ""),
         onclick: () => decide([item.key], "use", "right") },
         h("span", { class: "dot right" }), " ", labels.right),
       h("button", { class: on("different") ? "on" : "", onclick: () => decide([item.key], "different") }, "Keep different"),
@@ -469,6 +483,11 @@ function renderDetail(item, detail) {
   else if (item.area === "home") parts.push(...homeDetail(item, detail));
   else if (item.area === "package") parts.push(packageDetail(item, detail));
   else if (item.area === "flatpak") parts.push(flatpakDetail(item));
+  else if (item.area === "bin") parts.push(h("div", { class: "card" }, h("header", {}, "Installed by hand"),
+    h("div", { class: "body" }, h("ul", { class: "evidence" },
+      h("li", {}, "Programs in ~/.local/bin are compared by name only, so a newer version on one machine isn't a difference."),
+      h("li", {}, `Sameish can't tell how it was installed, so it doesn't copy or remove programs. Install it the same way on ${sideName(other(sideOf(item)))}, or keep it different.`),
+      h("li", {}, "Scripts (text files starting with #!) are different: they're compared and copied like settings.")))));
   pane.replaceChildren(...parts.filter(Boolean));
 }
 

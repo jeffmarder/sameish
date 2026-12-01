@@ -190,3 +190,19 @@ def test_peer_flatpak_records_and_answers_are_held_to_flatpak_rules(machines):
     with pytest.raises(ApplyError):
         _command(Op("x", "right", "flatpak-remove", "", params={"app": "a.b.c", "branch": "stable",
                                                                "installation": "root"}), None)
+
+
+def test_peer_cannot_write_below_or_over_local_bin(tmp_path):
+    """Scripts in ~/.local/bin are copyable, but only as direct entries: never nested paths, the
+    directory itself, or the rest of ~/.local."""
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    for ident, rel in (("~/.local/bin/sub/evil", ""), ("~/.local/bin", "evil"), ("~/.local/bin/x", "y"),
+                       ("~/.local/share/applications/evil.desktop", ""), ("~/.local/bin/x.bak", "")):
+        (r,) = write_files([{"id": ident, "rel": rel, "action": "write", "data": DATA, "expect": None}],
+                           home, tmp_path / "b")
+        assert not r["ok"], ident
+    assert list((home / ".local" / "bin").iterdir()) == []
+    (r,) = write_files([{"id": "~/.local/bin/ok", "rel": "", "action": "write", "data": DATA, "expect": None,
+                         "mode": 0o4777}], home, tmp_path / "b")
+    assert r["ok"] and stat.S_IMODE(os.stat(home / ".local/bin/ok").st_mode) == 0o755  # no setuid
