@@ -42,9 +42,8 @@ It might be an improvement you haven't propagated yet, or a difference you
 actually want to preserve.
 
 **It isn't for everyone.** If you want exact, reproducible, declared state on
-every machine, you'll be happier with tools built for that discipline: a Git
-repo with GNU Stow, [chezmoi](https://www.chezmoi.io/), Ansible, or
-[Nix](https://nixos.org/)/Home Manager.
+every machine, you'll be happier with tools built for that discipline:
+[chezmoi](https://www.chezmoi.io/), Ansible, or [Nix](https://nixos.org/)/Home Manager.
 
 ![The Linux Configuration Tool Quadrant: Sameish alone in the "It Probably Shouldn't Work, But It Does" quadrant](docs/quadrant.png)
 
