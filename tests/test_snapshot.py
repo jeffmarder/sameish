@@ -97,7 +97,7 @@ def test_etc_changes_are_captured_as_far_as_this_user_can_read(tmp_path):
 def _with(snap, **changes):
     bad = copy.deepcopy(snap)
     for path, value in changes.items():
-        *parents, last = path.split(".")
+        *parents, last = path.split("|")
         target = bad
         for p in parents:
             target = target[p]
@@ -105,7 +105,7 @@ def _with(snap, **changes):
     return bad
 
 
-def test_tampered_snapshots_are_rejected(tmp_path):
+def test_tampered_snapshots_are_rejected_or_their_bad_entries_dropped(tmp_path):
     snap, _ = _snapshot(tmp_path)
     S.validate_snapshot(copy.deepcopy(snap), "ok")
     good_file = {"b64": base64.b64encode(b"x").decode(), "mode": 0o644, "fp": fingerprint_bytes(b"x")}
@@ -113,24 +113,63 @@ def test_tampered_snapshots_are_rejected(tmp_path):
     inv_etc["inventory"]["resources"].append({"kind": "config-file", "id": "/etc/pacman.conf", "provider": "fs",
                                               "scope": "system", "classification": "candidate", "status": "unowned",
                                               "evidence": [], "attrs": {}})
-    S.validate_snapshot(_with(inv_etc, etc={"/etc/pacman.conf": {"kind": "file", "files": {"": good_file}}}), "ok")
-    for bad in (
-        _with(snap, schema="sameish.snapshot/0"),
-        _with(snap, settings={"~/.ssh": {"kind": "dir", "files": {"config": good_file}}}),  # not in the inventory
-        _with(snap, settings={"~/.config/kitty": {"kind": "dir", "files": {"../../.ssh/authorized_keys": good_file}}}),
-        _with(snap, settings={"~/.config/kitty": {"kind": "dir", "files": {"": good_file}}}),
-        _with(snap, settings={"~/.config/kitty": {"kind": "dir", "files": {"/etc/passwd": good_file}}}),
-        _with(snap, settings={"~/.gitconfig": {"kind": "file", "files": {"": dict(good_file, mode=0o4755)}}}),
-        _with(snap, settings={"~/.gitconfig": {"kind": "file", "files": {"": dict(good_file, fp="sha256:0")}}}),
-        _with(snap, settings={"~/.gitconfig": {"kind": "file", "files": {"": dict(good_file, b64="!!")}}}),
-        _with(inv_etc, etc={"/etc/../root/.ssh": {"kind": "file", "files": {"": good_file}}}),
-        _with(inv_etc, etc={"/home/u/.bashrc": {"kind": "file", "files": {"": good_file}}}),
-        _with(inv_etc, etc={"/etc/pacman.conf": {"kind": "file", "files": {"": {"link": "x" * 5000}}}}),
-        _with(snap, dconf={"/org/x/": {"bad key!": "1"}}),
-        _with(snap, notes=[1]),
-    ):
+    ok = S.validate_snapshot(_with(inv_etc, etc={"/etc/pacman.conf": {"kind": "file", "files": {"": good_file}}}), "ok")
+    assert "/etc/pacman.conf" in ok["etc"] and ok["dropped"] == []
+    # Broken structure: nothing is used.
+    for bad in (_with(snap, schema="sameish.snapshot/0"), _with(snap, notes=[1]), _with(snap, settings=[]),
+                _with(snap, inventory={"schema": "sameish.inventory/4"})):
         with pytest.raises(InventoryError):
             S.validate_snapshot(bad, "peer")
+    # A bad entry: that entry is dropped (and named), never read or written; the rest stays usable.
+    for group, key, bad in (
+        ("settings", "~/.ssh", _with(snap, **{"settings|~/.ssh": {"kind": "dir", "files": {"config": good_file}}})),
+        ("settings", "~/.config/kitty", _with(snap, **{"settings|~/.config/kitty": {"kind": "dir", "files": {
+            "../../.ssh/authorized_keys": good_file}}})),
+        ("settings", "~/.config/kitty", _with(snap, **{"settings|~/.config/kitty": {"kind": "dir", "files": {
+            "": good_file}}})),
+        ("settings", "~/.config/kitty", _with(snap, **{"settings|~/.config/kitty": {"kind": "dir", "files": {
+            "/etc/passwd": good_file}}})),
+        ("settings", "~/.config/kitty", _with(snap, **{"settings|~/.config/kitty": {"kind": "dir", "files": {
+            ".": {"b64": good_file["b64"], "mode": 0o644, "fp": good_file["fp"]}}}})),  # "." only as a marker
+        ("settings", "~/.gitconfig", _with(snap, **{"settings|~/.gitconfig": {"kind": "file", "files": {
+            "": dict(good_file, mode=0o4755)}}})),
+        ("settings", "~/.gitconfig", _with(snap, **{"settings|~/.gitconfig": {"kind": "file", "files": {
+            "": dict(good_file, fp="sha256:0")}}})),
+        ("settings", "~/.gitconfig", _with(snap, **{"settings|~/.gitconfig": {"kind": "file", "files": {
+            "": dict(good_file, b64="!!")}}})),
+        ("etc", "/etc/../root/.ssh", _with(inv_etc, etc={"/etc/../root/.ssh": {"kind": "file", "files": {"": good_file}}})),
+        ("etc", "/home/u/.bashrc", _with(inv_etc, etc={"/home/u/.bashrc": {"kind": "file", "files": {"": good_file}}})),
+        ("etc", "/etc/pacman.conf", _with(inv_etc, etc={"/etc/pacman.conf": {"kind": "file", "files": {
+            "": {"link": "x" * 5000}}}})),
+        ("dconf", "/org/x/", _with(snap, dconf={"/org/x/": {"bad key!": "1"}})),
+    ):
+        checked = S.validate_snapshot(bad, "peer")
+        assert key not in checked[group] and checked["dropped"], key
+        assert "~/.config/monitors.xml" in checked["settings"]  # the rest survives
+
+
+def test_a_directory_only_root_can_read_reads_back(tmp_path):
+    """Regression: /etc/audit/plugins.d (root-only) made a real snapshot unreadable."""
+    snap, _ = _snapshot(tmp_path)
+    snap["inventory"]["resources"].append({"kind": "config-dir", "id": "/etc/audit/plugins.d", "provider": "fs",
+                                           "scope": "system", "classification": "candidate", "status": "unowned",
+                                           "evidence": [], "attrs": {}})
+    locked = tmp_path / "root" / "etc" / "audit" / "plugins.d"
+    locked.mkdir(parents=True)
+    os.chmod(locked, 0)
+    try:
+        etc = S.read_etc(["/etc/audit/plugins.d"], tmp_path / "root")
+    finally:
+        os.chmod(locked, 0o755)
+    if os.geteuid() != 0:
+        assert etc["/etc/audit/plugins.d"]["files"] == {".": {"skipped": "only root can read it"}}
+    snap["etc"] = etc
+    path = tmp_path / "s.sameish"
+    S.write(path, snap)
+    back = S.read(path)
+    assert back["dropped"] == [] and "/etc/audit/plugins.d" in back["etc"]
+    if os.geteuid() != 0:
+        assert S.find_file(back, "/etc/audit/plugins.d") == "/etc/audit/plugins.d was not captured: only root can read it"
 
 
 def test_unreadable_or_foreign_files_are_not_snapshots(tmp_path):

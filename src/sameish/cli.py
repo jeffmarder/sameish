@@ -460,7 +460,7 @@ def _snapshot(args) -> int:
     from .inspection import inspect
     from .machine import LocalMachine
     from .runner import LocalRunner
-    from .snapshot import NOT_INCLUDED, capture, default_name, summary, write
+    from .snapshot import NOT_INCLUDED, capture, default_name, summary, validate_snapshot, write
 
     print("sameish: inspecting this machine...", file=sys.stderr)
     inventory = inspect(LocalRunner(), home=Path.home()).to_dict()
@@ -470,6 +470,16 @@ def _snapshot(args) -> int:
         return 1
     print("sameish: reading settings...", file=sys.stderr)
     snap = capture(inventory, LocalMachine())
+    # Check it the way it will be read back, while this machine still exists to fix a problem.
+    problems = validate_snapshot(json.loads(json.dumps(snap)), str(path))["dropped"]
+    if problems:
+        print(f"sameish: {len(problems)} entr{'y' if len(problems) == 1 else 'ies'} would not read back and "
+              f"{'is' if len(problems) == 1 else 'are'} left out: {', '.join(problems[:10])}", file=sys.stderr)
+        for key in problems:
+            snap["settings"].pop(key, None)
+            snap["etc"].pop(key, None)
+            snap["dconf"].pop(key.removeprefix("GSettings "), None)
+            snap["notes"].append(f"{key}: left out (would not read back)")
     try:
         write(path, snap)
     except OSError as exc:

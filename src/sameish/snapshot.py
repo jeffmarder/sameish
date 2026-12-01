@@ -121,7 +121,8 @@ def capture(inventory: dict[str, Any], machine: Machine) -> dict[str, Any]:
     for path, entry in etc.items():
         for rel, f in entry["files"].items():
             if "skipped" in f:
-                notes.append(f"{path}{'/' + rel if rel else ''}: not captured ({f['skipped']})")
+                where = f"{path}/{rel}" if rel and rel != UNREADABLE_DIR else path
+                notes.append(f"{where}: not captured ({f['skipped']})")
     return {"schema": SCHEMA, "created": datetime.now(UTC).isoformat(timespec="seconds"),
             "inventory": inventory, "settings": settings, "dconf": dconf, "etc": etc, "notes": notes}
 
@@ -164,7 +165,7 @@ def read_etc(paths: list[str], root: Path) -> dict[str, Any]:
             try:
                 entries = sorted(os.scandir(cur), key=lambda e: e.name)
             except OSError:
-                files[prefix.rstrip("/") or "."] = {"skipped": "only root can read it"}
+                files[prefix.rstrip("/") or UNREADABLE_DIR] = {"skipped": "only root can read it"}
                 continue
             for e in entries:
                 est = e.stat(follow_symlinks=False)
@@ -205,48 +206,60 @@ def read(path: Path) -> dict[str, Any]:
     return validate_snapshot(snap, str(path))
 
 
+UNREADABLE_DIR = "."  # files key meaning "the directory itself couldn't be read" (content-free)
+
+
+def _valid_entry(entry: Any, links_ok: bool) -> bool:
+    files = entry.get("files") if isinstance(entry, dict) else None
+    if not isinstance(files, dict) or entry.get("kind") not in ("file", "dir"):
+        return False
+    if entry["kind"] == "file" and set(files) - {""}:
+        return False
+    for rel, f in files.items():
+        if not isinstance(rel, str) or not isinstance(f, dict):
+            return False
+        if entry["kind"] == "dir" and rel == UNREADABLE_DIR and set(f) == {"skipped"}:
+            continue  # nothing to read or write: only says why the directory is missing
+        if not (rel == "" if entry["kind"] == "file" else rel != "" and _safe_rel(rel)):
+            return False
+        if not (_valid_file(f) or (links_ok and _valid_link(f))):
+            return False
+    return True
+
+
 def validate_snapshot(snap: Any, label: str) -> dict[str, Any]:
+    """Check a snapshot read back from disk. The structure and inventory must be sound or nothing is
+    used; a malformed single entry is dropped (and listed in snap["dropped"]) rather than losing the
+    whole snapshot, which may be the last copy of a machine. A dropped entry is never read or written."""
     from .providers import dconf as dc
 
     if not isinstance(snap, dict) or snap.get("schema") != SCHEMA:
         found = snap.get("schema") if isinstance(snap, dict) else None
         raise InventoryError(f"{label}: not a snapshot this version can read (schema {found!r}, expected {SCHEMA})")
     inventory = validate(snap.get("inventory"), label)
-    expected = set(setting_ids(inventory))
-    settings, dconf, notes = snap.get("settings"), snap.get("dconf"), snap.get("notes", [])
-    if not isinstance(settings, dict) or not isinstance(dconf, dict) or not isinstance(notes, list) \
-            or not all(isinstance(n, str) for n in notes) or not isinstance(snap.get("created"), str):
+    settings, dconf, notes, etc = snap.get("settings"), snap.get("dconf"), snap.get("notes", []), snap.get("etc", {})
+    if not isinstance(settings, dict) or not isinstance(dconf, dict) or not isinstance(etc, dict) \
+            or not isinstance(notes, list) or not all(isinstance(n, str) for n in notes) \
+            or not isinstance(snap.get("created"), str):
         raise InventoryError(f"{label}: malformed snapshot")
-    for ident, entry in settings.items():
-        files = entry.get("files") if isinstance(entry, dict) else None
-        ok = (canonical_home_id(ident) and ident in expected and isinstance(files, dict)
-              and entry.get("kind") in ("file", "dir") and (entry["kind"] == "dir" or set(files) <= {""}))
-        for rel, f in (files or {}).items() if ok else ():
-            ok = isinstance(rel, str) and (rel == "" if entry["kind"] == "file" else rel != "" and _safe_rel(rel)) \
-                and isinstance(f, dict) and _valid_file(f)
-            if not ok:
-                break
-        if not ok:
-            raise InventoryError(f"{label}: malformed snapshot entry {str(ident)[:80]!r}")
-    etc = snap.get("etc", {})
-    expected_etc = set(etc_ids(inventory))
-    if not isinstance(etc, dict):
-        raise InventoryError(f"{label}: malformed snapshot")
-    for path, entry in etc.items():
-        files = entry.get("files") if isinstance(entry, dict) else None
-        ok = (canonical_etc_path(path) and path in expected_etc and isinstance(files, dict)
-              and entry.get("kind") in ("file", "dir") and (entry["kind"] == "dir" or set(files) <= {""}))
-        for rel, f in (files or {}).items() if ok else ():
-            ok = isinstance(rel, str) and (rel == "" if entry["kind"] == "file" else rel != "" and _safe_rel(rel)) \
-                and isinstance(f, dict) and (_valid_file(f) or _valid_link(f))
-            if not ok:
-                break
-        if not ok:
-            raise InventoryError(f"{label}: malformed snapshot entry {str(path)[:80]!r}")
-    for path, values in dconf.items():
+    dropped: list[str] = []
+    expected, expected_etc = set(setting_ids(inventory)), set(etc_ids(inventory))
+    for ident in list(settings):
+        if not (canonical_home_id(ident) and ident in expected and _valid_entry(settings[ident], links_ok=False)):
+            dropped.append(str(ident)[:200])
+            del settings[ident]
+    for path in list(etc):
+        if not (canonical_etc_path(path) and path in expected_etc and _valid_entry(etc[path], links_ok=True)):
+            dropped.append(str(path)[:200])
+            del etc[path]
+    for path in list(dconf):
+        values = dconf[path]
         if not (dc.valid_dir(path) and isinstance(values, dict)
                 and all(dc.valid_key(k) and isinstance(v, str) and len(v) <= 65536 for k, v in values.items())):
-            raise InventoryError(f"{label}: malformed snapshot GSettings {str(path)[:80]!r}")
+            dropped.append(f"GSettings {str(path)[:200]}")
+            del dconf[path]
+    snap["etc"] = etc
+    snap["dropped"] = dropped
     return snap
 
 
@@ -365,6 +378,10 @@ def load(path: str) -> tuple[dict[str, Any], SnapshotMachine]:
     key = str(Path(path).resolve())
     if key not in _loaded:
         snap = read(Path(path))
+        if snap["dropped"]:
+            import sys
+            print(f"sameish: {path}: {len(snap['dropped'])} malformed entr{'y' if len(snap['dropped']) == 1 else 'ies'} "
+                  f"left out: {', '.join(snap['dropped'][:10])}", file=sys.stderr)
         inv = snap["inventory"]
         label = f"{inv['host'].get('hostname') or 'machine'} snapshot"
         inv["host"]["hostname"] = label
@@ -433,6 +450,8 @@ def find_file(snap: dict[str, Any], path: str) -> bytes | str | None:
             entry = group[ident]
             if path == ident or path.rstrip("/") == ident:
                 if entry["kind"] == "dir":
+                    if UNREADABLE_DIR in entry["files"]:
+                        return f"{ident} was not captured: {entry['files'][UNREADABLE_DIR]['skipped']}"
                     return "\n".join(f"{ident}/{rel}" for rel in sorted(entry["files"]))
                 rel = ""
             elif path.startswith(ident + "/"):
