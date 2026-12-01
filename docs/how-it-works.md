@@ -12,6 +12,7 @@ sameish inspect --json   # versioned inventory (schema sameish.inventory/4)
 sameish inspect --no-home  # skip home directory discovery
 sameish ui HOST          # review in your browser (local web UI, like fish_config)
 sameish snapshot [FILE]  # save this machine to one private file (default HOSTNAME-DATE.sameish)
+sameish snapshot --sudo  # ...including the /etc files only root can read (secrets still stay out)
 sameish ui FILE.sameish  # review this machine against a snapshot (the snapshot is read-only)
 sameish unpack FILE [PATH]       # list a snapshot, or print one file from it
 sameish compare HOST     # this machine vs an SSH host (nothing installed there)
@@ -314,8 +315,11 @@ created 0600 and never overwritten. It's broad on purpose, because it may be the
 - the full inventory (packages, Flatpak apps and remotes, services, Stow links, package history);
 - the contents of **every** home setting the inventory found, including machine-specific ones
   (monitor layout) and the Stow directory itself, read the way files are read for copying;
-- the `/etc` files the inventory found you changed or added, as far as your user can read them
-  (files only root can read are listed as not captured);
+- the `/etc` files the inventory found you changed or added, as far as your user can read them.
+  With `--sudo`, the ones only root can read are read too: through `sudo python -m sameish
+  _read_etc`, which reads only the canonical `/etc` paths it's given, never follows symlinks,
+  writes nothing, and checks every file against the secret rules (so `/etc/shadow`, SSH host keys,
+  NetworkManager connections, WireGuard and iwd configs stay out even inside a captured directory);
 - all GSettings values.
 
 Never in it: secrets (keys, credentials, password stores, browser and app profiles, command

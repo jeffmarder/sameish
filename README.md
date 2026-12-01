@@ -137,7 +137,7 @@ sameish same arch:vulkan-radeon fedora:mesa-vulkan-drivers   # confirm a counter
 ### Reinstalling, or replacing a machine
 
 ```sh
-sameish snapshot                  # save this machine to one private file
+sameish snapshot --sudo           # save this machine to one private file (--sudo: root-only /etc too)
 # ...reinstall, swap the SSD, or unbox the new one...
 sameish ui laptop-2026-12-01.sameish   # pick what to bring back
 ```

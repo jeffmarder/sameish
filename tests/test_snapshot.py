@@ -256,3 +256,54 @@ def test_a_machine_can_be_compared_with_its_own_snapshot(tmp_path):
     assert snap_inv["host"]["machine_key"] == inv["host"]["machine_key"] + "-snapshot"
     cmp = compare(inv, snap_inv)  # same /etc/machine-id underneath, but not the same identity
     assert cmp.right["hostname"].endswith(" snapshot")
+
+
+def test_secrets_inside_an_etc_directory_are_skipped_file_by_file(tmp_path):
+    root = tmp_path / "root"
+    conns = root / "etc" / "NetworkManager" / "system-connections"
+    conns.mkdir(parents=True)
+    (conns / "home.nmconnection").write_text("[wifi-security]\npsk=hunter2\n")
+    (root / "etc" / "NetworkManager" / "NetworkManager.conf").write_text("[main]\n")
+    (root / "etc" / "shadow").write_text("root:x:\n")
+    etc = S.read_etc(["/etc/NetworkManager", "/etc/shadow"], root)
+    files = etc["/etc/NetworkManager"]["files"]
+    assert "b64" in files["NetworkManager.conf"]
+    assert files["system-connections"]["skipped"].startswith("excluded:")
+    assert not any("home.nmconnection" in rel for rel in files)  # never even listed
+    assert etc["/etc/shadow"]["files"][""]["skipped"].startswith("excluded:")
+
+
+def test_root_etc_reader_reads_only_canonical_etc_paths():
+    assert S.serve_read_etc("not json") == {}
+    assert S.serve_read_etc('{"paths": "/etc/passwd"}') == {}
+    assert S.serve_read_etc('{"paths": ["/root/.ssh/id_ed25519", "/etc/../root/x", "etc/hosts", "/etc/"]}') == {}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything; the root-only path needs a user")
+def test_sudo_reads_what_the_user_could_not(tmp_path):
+    home, root = _home(tmp_path)
+    (root / "etc" / "locked.conf").write_text("Secret = no, just root-only\n")
+    os.chmod(root / "etc" / "locked.conf", 0)
+    inv = inspect(FixtureRunner({}, tools=set()), root=root, machine="x86_64", home=home).to_dict()
+    inv["resources"].append({"kind": "config-file", "id": "/etc/locked.conf", "provider": "fs", "scope": "system",
+                             "classification": "candidate", "status": "unowned", "evidence": [], "attrs": {}})
+    machine = LocalMachine(home=home, root=root)
+    asked = []
+
+    def as_root(paths):
+        asked.append(paths)
+        data = b"Secret = no, just root-only\n"
+        return {"/etc/locked.conf": {"kind": "file", "files": {"": {
+            "b64": base64.b64encode(data).decode(), "mode": 0o600, "fp": fingerprint_bytes(data)}}}}
+
+    snap = S.capture(inv, machine, root_reader=as_root)
+    assert asked == [["/etc/locked.conf"]] and "b64" in snap["etc"]["/etc/locked.conf"]["files"][""]
+    assert not any("locked.conf" in n for n in snap["notes"])
+    assert S.validate_snapshot(json.loads(json.dumps(snap)), "t")["dropped"] == []
+
+    def declined(paths):
+        raise S.ContentError("sudo read of /etc failed: a password is required")
+
+    snap = S.capture(inv, machine, root_reader=declined)
+    assert snap["etc"]["/etc/locked.conf"]["files"][""] == {"skipped": "only root can read it"}
+    assert any("sudo read of /etc failed" in n for n in snap["notes"])

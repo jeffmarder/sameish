@@ -53,7 +53,7 @@ NOT_INCLUDED = [
     "caches, logs and other generated files",
     "app data under ~/.local/share (except ~/.local/bin and Flatpak overrides), and Flatpak app data in ~/.var",
     "programs you installed by hand in ~/.local/bin (their names are kept; scripts are kept in full)",
-    "/etc files only root can read",
+    "/etc files only root can read, unless you use --sudo",
 ]
 SKIPPED_CLASSES = {"sensitive", "generated"}
 SNAPSHOT_KINDS = ("config-file", "config-dir", "symlink")
@@ -80,7 +80,31 @@ def canonical_etc_path(path: Any) -> bool:
             and all(part not in ("", ".", "..") for part in path[5:].split("/")))
 
 
-def capture(inventory: dict[str, Any], machine: Machine) -> dict[str, Any]:
+ROOT_ONLY = "only root can read it"
+
+
+def needs_root(etc: dict[str, Any]) -> list[str]:
+    """/etc entries with something only root could read."""
+    return sorted(p for p, e in etc.items() if any(f.get("skipped") == ROOT_ONLY for f in e["files"].values()))
+
+
+def read_etc_as_root(paths: list[str]) -> dict[str, Any]:
+    """Read /etc paths with sudo, through `sameish _read_etc` (read-only, same exclusions). sudo asks for
+    the password on the terminal; if it's declined, nothing more is captured."""
+    import subprocess
+    import sys
+
+    r = subprocess.run(["sudo", "--", sys.executable, "-m", "sameish", "_read_etc"],
+                       input=json.dumps({"paths": paths}), capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        raise ContentError(f"sudo read of /etc failed: {r.stderr.strip()[-300:] or r.returncode}")
+    data = json.loads(r.stdout)
+    if not isinstance(data, dict):
+        raise ContentError("unexpected answer from the /etc reader")
+    return {p: e for p, e in data.items() if p in paths and isinstance(e, dict)}  # checked again on read-back
+
+
+def capture(inventory: dict[str, Any], machine: Machine, root_reader=None) -> dict[str, Any]:
     """Read everything a later comparison could need to copy from this machine."""
     from .machine import read_raw
 
@@ -118,6 +142,11 @@ def capture(inventory: dict[str, Any], machine: Machine) -> dict[str, Any]:
             else:
                 notes.append(f"GSettings {path}: not captured ({(a or {}).get('error', 'no answer')})")
     etc = read_etc(etc_ids(inventory), machine.root) if local else {}
+    if root_reader is not None and needs_root(etc):
+        try:
+            etc.update(root_reader(needs_root(etc)))
+        except (ContentError, OSError, ValueError) as exc:
+            notes.append(f"/etc files only root can read: not captured ({exc})")
     for path, entry in etc.items():
         for rel, f in entry["files"].items():
             if "skipped" in f:
@@ -125,6 +154,17 @@ def capture(inventory: dict[str, Any], machine: Machine) -> dict[str, Any]:
                 notes.append(f"{where}: not captured ({f['skipped']})")
     return {"schema": SCHEMA, "created": datetime.now(UTC).isoformat(timespec="seconds"),
             "inventory": inventory, "settings": settings, "dconf": dconf, "etc": etc, "notes": notes}
+
+
+def _etc_excluded(path: str, is_dir: bool) -> str | None:
+    """Why an /etc path must never be captured (a secret or generated), checked for every file."""
+    from .model import Classification as C
+    from .rules import classify
+
+    rule = classify(path, is_dir)
+    if rule is not None and rule.classification in (C.SENSITIVE, C.GENERATED):
+        return f"excluded: {rule.reason}"
+    return None
 
 
 def _etc_file(p: Path, st: os.stat_result) -> dict[str, Any]:
@@ -137,7 +177,7 @@ def _etc_file(p: Path, st: os.stat_result) -> dict[str, Any]:
     try:
         data = p.read_bytes()
     except PermissionError:
-        return {"skipped": "only root can read it"}
+        return {"skipped": ROOT_ONLY}
     if PRIVATE_KEY.search(data):
         return {"skipped": "contains a private key; never copied"}
     return {"b64": base64.b64encode(data).decode(), "mode": stat.S_IMODE(st.st_mode), "fp": fingerprint_bytes(data)}
@@ -150,13 +190,19 @@ def read_etc(paths: list[str], root: Path) -> dict[str, Any]:
     count = 0
     for path in paths:
         p = root / path.lstrip("/")
+        if not canonical_etc_path(path):
+            continue
         try:
             st = os.lstat(p)
         except OSError:
             continue
         if not stat.S_ISDIR(st.st_mode):
-            out[path] = {"kind": "file", "files": {"": _etc_file(p, st)}}
+            why = _etc_excluded(path, False)
+            out[path] = {"kind": "file", "files": {"": {"skipped": why} if why else _etc_file(p, st)}}
             count += 1
+            continue
+        if why := _etc_excluded(path, True):
+            out[path] = {"kind": "dir", "files": {UNREADABLE_DIR: {"skipped": why}}}
             continue
         files: dict[str, Any] = {}
         stack = [(p, "")]
@@ -165,15 +211,20 @@ def read_etc(paths: list[str], root: Path) -> dict[str, Any]:
             try:
                 entries = sorted(os.scandir(cur), key=lambda e: e.name)
             except OSError:
-                files[prefix.rstrip("/") or UNREADABLE_DIR] = {"skipped": "only root can read it"}
+                files[prefix.rstrip("/") or UNREADABLE_DIR] = {"skipped": ROOT_ONLY}
                 continue
             for e in entries:
                 est = e.stat(follow_symlinks=False)
+                rel = f"{prefix}{e.name}"
+                why = _etc_excluded(f"{path}/{rel}", stat.S_ISDIR(est.st_mode))
+                if why:  # e.g. NetworkManager/system-connections inside an inventoried directory
+                    files[rel] = {"skipped": why}
+                    continue
                 if stat.S_ISDIR(est.st_mode):
                     if est.st_dev == st.st_dev:
-                        stack.append((Path(e.path), f"{prefix}{e.name}/"))
+                        stack.append((Path(e.path), f"{rel}/"))
                     continue
-                files[f"{prefix}{e.name}"] = _etc_file(Path(e.path), est)
+                files[rel] = _etc_file(Path(e.path), est)
                 count += 1
         out[path] = {"kind": "dir", "files": files}
     return out
@@ -471,3 +522,17 @@ def find_file(snap: dict[str, Any], path: str) -> bytes | str | None:
                 return f"{path} was not captured: {f['skipped']}"
             return base64.b64decode(f["b64"])
     return None
+
+
+def serve_read_etc(payload: str) -> dict[str, Any]:
+    """`sameish _read_etc` (run with sudo): read the requested /etc paths and nothing else. Only canonical
+    /etc paths are read, secrets are skipped file by file, symlinks are never followed, nothing is written."""
+    try:
+        req = json.loads(payload)
+    except ValueError:
+        return {}
+    paths = req.get("paths") if isinstance(req, dict) else None
+    if not isinstance(paths, list):
+        return {}
+    wanted = [p for p in paths[:MAX_ETC_FILES] if canonical_etc_path(p)]
+    return read_etc(wanted, Path("/"))

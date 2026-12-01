@@ -71,6 +71,9 @@ def main(argv: list[str] | None = None) -> int:
 
     p_snap = sub.add_parser("snapshot", help="save this machine to one file, to compare with after it's gone")
     p_snap.add_argument("file", nargs="?", help="where to write it (default: HOSTNAME-DATE.sameish here)")
+    p_snap.add_argument("--sudo", action="store_true",
+                        help="also read the /etc files only root can read (asks for your password; secrets stay out)")
+    sub.add_parser("_read_etc")  # internal: the root-only /etc reader behind `snapshot --sudo`
 
     p_unpack = sub.add_parser("unpack", help="list what a snapshot holds, or print one file from it")
     p_unpack.add_argument("file", help="a snapshot made by `sameish snapshot`")
@@ -165,6 +168,10 @@ def main(argv: list[str] | None = None) -> int:
         return _snapshot(args)
     if args.command == "unpack":
         return _unpack(args)
+    if args.command == "_read_etc":
+        from .snapshot import serve_read_etc
+        json.dump(serve_read_etc(sys.stdin.read()), sys.stdout)
+        return 0
     if args.command == "ui":
         from .web.server import serve, serve_demo
         if args.demo:
@@ -469,7 +476,13 @@ def _snapshot(args) -> int:
         print(f"sameish: {path} already exists; choose another name", file=sys.stderr)
         return 1
     print("sameish: reading settings...", file=sys.stderr)
-    snap = capture(inventory, LocalMachine())
+    root_reader = None
+    if args.sudo:
+        from .snapshot import read_etc_as_root
+        print("sameish: reading the /etc files only root can read (sudo may ask for your password)...",
+              file=sys.stderr)
+        root_reader = read_etc_as_root
+    snap = capture(inventory, LocalMachine(), root_reader)
     # Check it the way it will be read back, while this machine still exists to fix a problem.
     problems = validate_snapshot(json.loads(json.dumps(snap)), str(path))["dropped"]
     if problems:
