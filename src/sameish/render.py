@@ -138,6 +138,23 @@ def render(inv: Inventory, show_all: bool = False, width: int | None = None) -> 
         )
     section("Packages you chose", body)
 
+    apps = [r for r in rs if r.kind == "flatpak-app"]
+    body = []
+    w = min(max((len(r.id) for r in apps), default=0), 40)
+    for inst, label in (("system", "System-wide"), ("user", "For your user")):
+        group = [r for r in apps if r.scope == inst]
+        if group:
+            body.append(f"  {label} ({len(group)}):")
+            body.extend(f"    {r.id:<{w}}  {r.attrs.get('name') or ''} · {r.attrs.get('origin')}".rstrip()
+                        for r in group)
+    remotes: dict[str, list[str]] = {}
+    for r in rs:
+        if r.kind == "flatpak-remote":
+            remotes.setdefault(r.id, []).append(r.scope)
+    if body and remotes:
+        body.append("  Remotes: " + ", ".join(f"{n} ({', '.join(sorted(i))})" for n, i in sorted(remotes.items())))
+    section(f"Flatpak apps ({len(apps)})", body)
+
     if show_all and installer_pkgs:
         steps: dict[int, list[Resource]] = {}
         for r in installer_pkgs:
@@ -150,7 +167,8 @@ def render(inv: Inventory, show_all: bool = False, width: int | None = None) -> 
         section(f"Packages from installation ({len(installer_pkgs)})", body)
 
     # System configuration
-    configs = [r for r in rs if r.kind not in ("package", "service-link") and r.scope == "system"]
+    configs = [r for r in rs if r.kind not in ("package", "service-link") and r.scope == "system"
+               and r.provider != "flatpak"]
     services = [r for r in rs if r.kind == "service-link"]
 
     changed = [r for r in configs if r.classification == C.SELECTED]
@@ -163,7 +181,7 @@ def render(inv: Inventory, show_all: bool = False, width: int | None = None) -> 
     section(f"Services enabled, probably by you ({len(svc)})", _path_table(svc))
 
     # Home configuration
-    home = [r for r in rs if r.scope == "user"]
+    home = [r for r in rs if r.scope == "user" and r.provider != "flatpak"]
     managed = [r for r in home if r.kind == "managed-link"]
     if managed:
         by_pkg: dict[tuple[str, str], list[Resource]] = {}
@@ -370,7 +388,8 @@ def render_session(cmp, items, show_all: bool = False, width: int | None = None)
     if cmp.home_same:
         out.append(f"  Same on both: {cmp.home_same}")
 
-    for area, title, prefix in (("service", "Services enabled", "only-"), ("stow", "Stow packages linked", "linked-only-")):
+    for area, title, prefix in (("flatpak", "Flatpak apps installed", "only-"), ("service", "Services enabled", "only-"),
+                                ("stow", "Stow packages linked", "linked-only-")):
         g = [i for i in visible if i.area == area]
         body = []
         for side in ("left", "right"):
@@ -383,6 +402,8 @@ def render_session(cmp, items, show_all: bool = False, width: int | None = None)
     if cmp.packages_both:
         out.append("")
         out.append(f"Packages chosen on both: {cmp.packages_both}")
+    if cmp.flatpak_both:
+        out.append(f"Flatpak apps installed on both: {cmp.flatpak_both}")
 
     planned = [i for i in items if i.view == "planned"]
     if planned and not show_all:

@@ -85,7 +85,8 @@ class App:
             return {
                 "left": self.cmp.left, "right": self.cmp.right,
                 "items": [dict(i.to_dict(), sub_decisions=subs.get(i.key, 0)) for i in self.items],
-                "same": {"home": self.cmp.home_same, "packages": self.cmp.packages_both},
+                "same": {"home": self.cmp.home_same, "packages": self.cmp.packages_both,
+                         "flatpak": self.cmp.flatpak_both},
                 "notes": self.cmp.notes,
             }
 

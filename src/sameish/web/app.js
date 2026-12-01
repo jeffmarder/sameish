@@ -56,7 +56,7 @@ function toast(msg, error = false) {
 
 // ---------- item vocabulary ----------
 const AREAS = [
-  ["all", "Everything"], ["drift", "Drifted since last sync"], ["package", "Packages"], ["irreconcilable", "↳ Can't reconcile"], ["home", "Settings"],
+  ["all", "Everything"], ["drift", "Drifted since last sync"], ["package", "Packages"], ["irreconcilable", "↳ Can't reconcile"], ["flatpak", "Flatpak apps"], ["home", "Settings"],
   ["service", "Services"], ["stow", "Stow links"],
 ];
 const VIEWS = [
@@ -117,12 +117,22 @@ function groupInfo(item) {
     if (s === "differs") return ["Different on each machine", 1];
     return [`Only on ${sideName(side)}`, 2];
   }
+  if (item.area === "flatpak") return [`Only on ${sideName(side)}`, 1];
   if (item.area === "service") return [`Enabled only on ${sideName(side)}`, 1];
   if (item.area === "stow") return [`Linked only on ${sideName(side)}`, 1];
   return [s, 99];
 }
 
-const AREA_LABEL = { package: "Packages", home: "Settings", service: "Services", stow: "Stow links" };
+const AREA_LABEL = { package: "Packages", flatpak: "Flatpak apps", home: "Settings", service: "Services", stow: "Stow links" };
+
+// Where a Flatpak app is installed on one machine: "Bottles · flathub", plus "for your user" if so.
+function flatpakInstalls(item, side) {
+  return ((item[side] || {}).installed) || [];
+}
+
+function flatpakWhere(e) {
+  return e.installation === "user" ? "for your user" : "system-wide";
+}
 
 function metaLine(item) {
   const d = item.detail || {};
@@ -141,6 +151,11 @@ function metaLine(item) {
       return (item.state.startsWith("possible") ? "maybe " : "as ") + d.candidates.slice(0, 3).join(", ");
     if (item.state.startsWith("dependency-on-")) return `a dependency on ${sideName(item.state.slice(14))}`;
     return null;
+  }
+  if (item.area === "flatpak") {
+    const e = flatpakInstalls(item, sideOf(item))[0];
+    if (!e) return null;
+    return [e.name, e.origin, e.installation === "user" ? "for your user" : null].filter(Boolean).join(" · ");
   }
   if (item.area === "home" && item.state === "differs") {
     const parts = [];
@@ -171,10 +186,10 @@ function useLabels(item) {
   const side = sideOf(item);
   if (s.startsWith("only-") || s.startsWith("linked-only-")) {
     const has = side, lacks = other(side);
-    let noun = item.area === "service" ? "Enable" : item.area === "stow" ? "Link" : item.area === "package" ? "Install" : "Copy";
+    let noun = item.area === "service" ? "Enable" : item.area === "stow" ? "Link" : ["package", "flatpak"].includes(item.area) ? "Install" : "Copy";
     const av = item.detail.availability;
     if (item.area === "package" && av && av.status === "other-name" && av.candidates.length === 1) noun = `Install ${av.candidates[0]}`;
-    const undo = item.area === "service" ? "Disable" : item.area === "stow" ? "Unlink" : item.area === "package" ? "Remove" : "Remove";
+    const undo = item.area === "service" ? "Disable" : item.area === "stow" ? "Unlink" : "Remove";
     return {
       [has]: `${noun} on ${sideName(lacks)}`,
       [lacks]: `${undo} on ${sideName(has)}`,
@@ -218,7 +233,7 @@ function renderHeader() {
     h("span", {}, h("b", {}, n("open")), " to review"),
     n("changed") ? h("span", {}, h("b", {}, n("changed")), " changed") : null,
     h("span", {}, h("b", {}, n("planned")), " planned"),
-    h("span", {}, h("b", {}, s.same.home + s.same.packages), " already the same"),
+    h("span", {}, h("b", {}, s.same.home + s.same.packages + (s.same.flatpak || 0)), " already the same"),
   ].filter(Boolean));
 }
 
@@ -250,7 +265,7 @@ function renderList() {
     return;
   }
   const groups = new Map();
-  const AREA_RANK = { package: 0, home: 1, service: 2, stow: 3 };
+  const AREA_RANK = { package: 0, flatpak: 1, home: 2, service: 3, stow: 4 };
   for (const i of items) {
     const [label, rank] = groupInfo(i);
     const g = (S.area === "all" ? AREA_LABEL[i.area] + " — " : "") + label;
@@ -386,6 +401,11 @@ function statement(item) {
       return `Chosen on ${sideName(other(side))}; ${sideName(side)} has ${d.candidates.join(", ")}, which may or may not be the same software.`;
     case s.startsWith("dependency-on-"):
       return `Installed on both machines, but explicitly chosen only on ${sideName(other(side))}.`;
+    case item.area === "flatpak": {
+      const e = flatpakInstalls(item, side)[0] || {};
+      return `${e.name || item.title} is installed as a Flatpak only on ${sideName(side)}` +
+        (e.origin ? `, from ${e.origin} (${flatpakWhere(e)}).` : ".");
+    }
     case item.area === "service": return `${item.title} is enabled only on ${sideName(side)}.`;
     case item.area === "stow": return `The Stow package “${item.title}” is linked only on ${sideName(side)}.`;
   }
@@ -448,6 +468,7 @@ function renderDetail(item, detail) {
   else if (detail.error) parts.push(h("div", { class: "errors" }, detail.error));
   else if (item.area === "home") parts.push(...homeDetail(item, detail));
   else if (item.area === "package") parts.push(packageDetail(item, detail));
+  else if (item.area === "flatpak") parts.push(flatpakDetail(item));
   pane.replaceChildren(...parts.filter(Boolean));
 }
 
@@ -577,6 +598,28 @@ function packageDetail(item, detail) {
   if (ev.length) wrap.append(h("div", { class: "card" }, h("header", {}, "Why these match"),
     h("div", { class: "body" }, h("ul", { class: "evidence" }, ev.map((e) => h("li", {}, e))))));
   return wrap;
+}
+
+function flatpakDetail(item) {
+  const col = (side) => {
+    const box = h("div", { class: `pkg ${side}` }, h("h3", {}, h("span", { class: `dot ${side}` }), " ", sideName(side)));
+    const list = flatpakInstalls(item, side);
+    if (!list.length) { box.append(h("div", { class: "none" }, "Not installed")); return box; }
+    for (const e of list) {
+      const dl = h("dl", {});
+      const add = (k, v) => { if (v) dl.append(h("dt", {}, k), h("dd", {}, v)); };
+      add("version", e.version); add("remote", e.origin); add("remote URL", e.origin_url);
+      add("branch", e.branch); add("installed", flatpakWhere(e));
+      box.append(h("div", { class: "name" }, e.name || item.title), dl);
+    }
+    return box;
+  };
+  const dest = sideName(other(sideOf(item)));
+  return h("div", {}, h("div", { class: "pkgs" }, col("left"), col("right")),
+    h("div", { class: "card" }, h("header", {}, "Installing it elsewhere"), h("div", { class: "body" },
+      h("ul", { class: "evidence" },
+        h("li", {}, `The same app ID works on every distribution. When you plan, ${dest} is checked for a remote with the same URL that offers this app.`),
+        h("li", {}, "Flatpak asks before installing, and brings the runtime the app needs.")))));
 }
 
 // Which side chose the package, and which side needs a counterpart.

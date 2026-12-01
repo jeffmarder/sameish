@@ -136,3 +136,57 @@ def test_terminal_output_escapes_control_characters(capsys):
     buf = io.StringIO()
     _TerminalSafe(buf).write("plan\x1b[2Ahidden\x07\n")
     assert buf.getvalue() == "plan\\x1b[2Ahidden\\x07\n"
+
+
+def test_peer_flatpak_records_and_answers_are_held_to_flatpak_rules(machines):
+    """A peer names Flatpak apps, remotes and branches that end up in `flatpak install` argv."""
+    from sameish.apply import ApplyError, _command
+    from sameish.plan import Op, build_plan
+    from sameish.session import build_items
+    from test_apply import FakeMachine
+    from test_flatpak import FLATHUB, app, pair
+    from sameish.model import SCHEMA
+    base = {"schema": SCHEMA, "host": {"machine_key": "x"}, "resources": []}
+    good = app("org.gimp.GIMP")
+    for change in ({"id": "-oProxyCommand=x.y.z"}, {"id": "org.gimp.GIMP;rm"}, {"scope": "root"},
+                   {"scope": "user"},  # scope must match the installation
+                   {"attrs": {**good["attrs"], "origin": "--sideload-repos=/tmp"}},
+                   {"attrs": {**good["attrs"], "branch": "-x"}},
+                   {"attrs": {**good["attrs"], "installation": "root"}},
+                   {"attrs": {**good["attrs"], "name": ["not", "text"]}}):
+        inv = copy.deepcopy(base)
+        inv["resources"] = [{**good, **change}]
+        with pytest.raises(InventoryError, match="Flatpak"):
+            validate(inv, "peer")
+    bad_remote = {"kind": "flatpak-remote", "id": "--x", "scope": "user",
+                  "attrs": {"installation": "user", "url": FLATHUB}}
+    with pytest.raises(InventoryError):
+        validate({**base, "resources": [bad_remote]}, "peer")
+
+    # A destination that answers with an option instead of a remote name, or with terminal escapes.
+    class Lying(FakeMachine):
+        def __init__(self, *a, answer, **k):
+            super().__init__(*a, **k)
+            self.answer = answer
+
+        def probe(self, requests, refresh_metadata=False):
+            return [self.answer] * len(requests)
+    left, right = pair([app("md.obsidian.Obsidian")], [])
+    c = compare(left, right)
+    rroot, rhome = machines["right"].root, machines["right"].home
+    for answer, reason in (({"ok": True, "installation": "system", "remote": "--sideload-repos=/tmp"}, "unexpected"),
+                           ({"ok": True, "installation": "root", "remote": "flathub"}, "unexpected"),
+                           ({"ok": "yes"}, "couldn't check"),
+                           ({"ok": False, "error": "nope\x1b[2J\x07"}, "nope")):
+        items = [i for i in build_items(c) if i.area == "flatpak"]
+        items[0].view, items[0].decision = "planned", {"action": "use", "source": "L"}
+        plan = build_plan(c, items, {}, {"left": left, "right": right},
+                          {**machines, "right": Lying(rhome, rroot, answer=answer)})
+        op = plan.ops[0]
+        assert op.status == "blocked" and reason in op.reason and "\x1b" not in op.reason
+    with pytest.raises(ApplyError):
+        _command(Op("x", "right", "flatpak-install", "", params={"app": "a.b.c", "branch": "stable",
+                                                                "remote": "--x", "installation": "user"}), None)
+    with pytest.raises(ApplyError):
+        _command(Op("x", "right", "flatpak-remove", "", params={"app": "a.b.c", "branch": "stable",
+                                                               "installation": "root"}), None)

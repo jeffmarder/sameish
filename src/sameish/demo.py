@@ -80,6 +80,29 @@ DISTRO_SPECIFIC = {"paru": ["depends on the package manager (pacman)"],
 SERVICES = {"laptop": {"syncthing.service (user)": ("default", "user"), "bluetooth.service": ("bluetooth", "system")},
             "desktop": {"tailscaled.service": ("multi-user", "system"), "bluetooth.service": ("bluetooth", "system")}}
 
+FLATHUB = "https://dl.flathub.org/repo/"
+FEDORA_OCI = "oci+https://registry.fedoraproject.org"
+# (remote, installation): (url, options)
+FLATPAK_REMOTES = {
+    "laptop": {("flathub", "system"): (FLATHUB, []), ("flathub", "user"): (FLATHUB, [])},
+    "desktop": {("flathub", "system"): (FLATHUB, []), ("fedora", "system"): (FEDORA_OCI, ["oci"])},
+}
+# What each remote offers: {app id: display name}
+FLATPAK_OFFERS = {
+    FLATHUB: {"org.gimp.GIMP": "GNU Image Manipulation Program", "com.github.tchx84.Flatseal": "Flatseal",
+              "md.obsidian.Obsidian": "Obsidian", "org.libreoffice.LibreOffice": "LibreOffice",
+              "com.valvesoftware.Steam": "Steam"},
+    FEDORA_OCI: {"org.fedoraproject.MediaWriter": "Fedora Media Writer"},
+}
+# app id: (remote, installation)
+FLATPAKS = {
+    "laptop": {"org.gimp.GIMP": ("flathub", "system"), "com.github.tchx84.Flatseal": ("flathub", "system"),
+               "md.obsidian.Obsidian": ("flathub", "user")},
+    "desktop": {"org.gimp.GIMP": ("flathub", "system"), "org.libreoffice.LibreOffice": ("flathub", "system"),
+                "com.valvesoftware.Steam": ("flathub", "system"),
+                "org.fedoraproject.MediaWriter": ("fedora", "system")},
+}
+
 HOME_FILES: dict[str, dict[str, str]] = {
     "laptop": {
         ".gitconfig": "[user]\n\tname = Demo User\n\temail = demo@example.invalid\n[init]\n\tdefaultBranch = main\n",
@@ -127,10 +150,11 @@ AGREED_FROM = {"home:~/.config/htop": "desktop"}
 class DemoRunner(FixtureRunner):
     """Answers the read-only package-manager questions Sameish asks, from the catalog."""
 
-    def __init__(self, family: str) -> None:
-        super().__init__({}, tools={"pacman", "systemctl", "stow"} if family == "arch" else {"dnf", "systemctl", "stow"})
+    def __init__(self, family: str, remotes: dict[tuple[str, str], tuple[str, list[str]]] | None = None) -> None:
+        super().__init__({}, tools={"flatpak", "systemctl", "stow"} | ({"pacman"} if family == "arch" else {"dnf"}))
         self.family = family
         self.units: set[str] = set()
+        self.remotes = remotes or {}
 
     def run(self, argv):
         argv = tuple(argv)
@@ -151,6 +175,15 @@ class DemoRunner(FixtureRunner):
             return CommandResult(argv, 0, f"{unit} disabled disabled\n" if unit in self.units else "", "")
         if argv[:1] == ("stow",):
             return CommandResult(argv, 0, "", "")
+        if argv[:2] == ("flatpak", "remotes"):
+            inst = argv[2].removeprefix("--")
+            text = "".join(f"{n}\t{u}\t{','.join(o)}\n" for (n, i), (u, o) in self.remotes.items() if i == inst)
+            return CommandResult(argv, 0, text, "")
+        if argv[:2] == ("flatpak", "remote-ls"):
+            remote = self.remotes.get((argv[-1], argv[2].removeprefix("--")))
+            if remote is None:
+                return CommandResult(argv, 1, "", f'error: Remote "{argv[-1]}" not found')
+            return CommandResult(argv, 0, "".join(f"{a}\tstable\n" for a in FLATPAK_OFFERS.get(remote[0], {})), "")
         return CommandResult(argv, None, error="not simulated in the demo")
 
 
@@ -159,7 +192,7 @@ class DemoMachine(LocalMachine):
 
     def __init__(self, world: DemoWorld, name: str) -> None:
         family = "arch" if name == "laptop" else "fedora"
-        runner = DemoRunner(family)
+        runner = DemoRunner(family, FLATPAK_REMOTES[name])
         runner.units = {u.split(" ")[0] for u in SERVICES["desktop" if name == "laptop" else "laptop"]} | \
                        {u.split(" ")[0] for u in SERVICES[name]}
         super().__init__(home=world.base / name / "home", root=world.base / name / "root", runner=runner, label=name)
@@ -177,6 +210,7 @@ class DemoWorld:
         self.base = base
         self.packages = {k: set(v) for k, v in INITIAL.items()}
         self.services = {k: dict(v) for k, v in SERVICES.items()}
+        self.flatpaks = {k: dict(v) for k, v in FLATPAKS.items()}
         for name, family in (("laptop", "arch"), ("desktop", "fedora")):
             root, home = base / name / "root", base / name / "home"
             (root / "etc").mkdir(parents=True, exist_ok=True)
@@ -197,6 +231,10 @@ class DemoWorld:
             self.packages[name] |= set(names)
         elif argv[:2] in (["pacman", "-Rs"], ["dnf", "remove"]):
             self.packages[name] -= set(names)
+        elif argv[:2] == ["flatpak", "install"] and len(names) == 2:
+            self.flatpaks[name][names[1].split("//")[0]] = (names[0], argv[2].removeprefix("--"))
+        elif argv[:2] == ["flatpak", "uninstall"] and names:
+            self.flatpaks[name].pop(names[0].split("//")[0], None)
         elif argv[:1] == ["systemctl"] and names:
             unit = names[0] + (" (user)" if "--user" in argv else "")
             if "enable" in argv:
@@ -211,7 +249,9 @@ class DemoWorld:
         inv = inspect(FixtureRunner({}, tools=set()), root=m.root, machine="x86_64", home=m.home).to_dict()
         inv["warnings"] = []
         inv["host"]["hostname"] = name
-        inv["coverage"] += [{"area": "packages", "counts": {}, "notes": []},
+        inv["coverage"] = [c for c in inv["coverage"] if c["area"] != "flatpak"]
+        inv["coverage"] += [{"area": "flatpak", "counts": {}, "notes": []},
+                            {"area": "packages", "counts": {}, "notes": []},
                             {"area": "etc-scan", "counts": {}, "notes": []}]
         cat = CATALOG[family]
         for pkg in sorted(self.packages[name]):
@@ -233,6 +273,17 @@ class DemoWorld:
                                      "provider": "fs", "scope": "system", "classification": "candidate",
                                      "status": "unowned", "evidence": [],
                                      "attrs": {"unit": base, "wanted_by": f"{wanted}.target", "unit_scope": scope}})
+        for (rname, inst), (url, opts) in FLATPAK_REMOTES[name].items():
+            inv["resources"].append({"kind": "flatpak-remote", "id": rname, "provider": "flatpak", "scope": inst,
+                                     "classification": "candidate", "status": "configured", "evidence": [],
+                                     "attrs": {"installation": inst, "url": url, "options": opts}})
+        for app, (rname, inst) in sorted(self.flatpaks[name].items()):
+            url = FLATPAK_REMOTES[name][(rname, inst)][0]
+            inv["resources"].append({"kind": "flatpak-app", "id": app, "provider": "flatpak", "scope": inst,
+                                     "classification": "candidate", "status": "installed", "evidence": ["demo"],
+                                     "attrs": {"installation": inst, "origin": rname, "origin_url": url,
+                                               "branch": "stable", "arch": "x86_64", "version": "1.0",
+                                               "name": FLATPAK_OFFERS[url].get(app, "")}})
         return inv
 
 

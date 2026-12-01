@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-SCHEMA = "sameish.inventory/0"
+SCHEMA = "sameish.inventory/1"  # /1: Flatpak apps and remotes
 
 
 class Classification(StrEnum):
@@ -30,10 +30,10 @@ class Classification(StrEnum):
 
 @dataclass
 class Resource:
-    kind: str  # "package", "config-file", "config-dir", "symlink", "directory"
-    id: str  # native identifier: package name or absolute path
-    provider: str  # "pacman", "fs"
-    scope: str  # "system" or "user"
+    kind: str  # "package", "config-file", "config-dir", "symlink", "directory", "flatpak-app", …
+    id: str  # native identifier: package name, Flatpak app ID or remote name, or a path
+    provider: str  # "pacman", "fs", "flatpak"
+    scope: str  # "system" or "user" (for Flatpak: the installation)
     classification: Classification
     status: str  # provider-specific state, e.g. "explicit", "modified", "unowned"
     evidence: list[str] = field(default_factory=list)

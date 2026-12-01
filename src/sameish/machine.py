@@ -220,7 +220,7 @@ def probe(requests: list[dict[str, Any]], home: Path, root: Path = Path("/"),
         kind = req.get("kind")
         if kind == "os":
             out.append({"family": family, "id": osr.get("ID"),
-                        "tools": {t: runner.which(t) is not None for t in ("pacman", "dnf", "sudo", "stow", "systemctl")}})
+                        "tools": {t: runner.which(t) is not None for t in ("pacman", "dnf", "sudo", "stow", "systemctl", "flatpak")}})
         elif kind == "query":
             from .repo import query
             out.append(query(family, runner, str(req.get("text", ""))[:200], refresh_metadata))
@@ -238,6 +238,9 @@ def probe(requests: list[dict[str, Any]], home: Path, root: Path = Path("/"),
             out.append({"exists": bool(_lines(runner.run(argv)))})
         elif kind == "stow":
             out.append(_probe_stow(req, home, runner))
+        elif kind == "flatpak":
+            from .providers.flatpak import find_source
+            out.append(find_source(runner, req, refresh_metadata))
         else:
             out.append({"error": f"unknown probe {kind!r}"})
     return out

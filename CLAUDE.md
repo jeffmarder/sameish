@@ -31,7 +31,7 @@ CI (`.github/workflows/ci.yml`) runs ruff and the tests on Python 3.12 and 3.13.
   anything (`transport.py`). Don't add runtime dependencies.
 - **Inspection:**
   - `providers/` holds `pacman.py`, `rpm.py`, `pacmanlog.py` and `dnfhistory.py`
-    (provenance: installer vs user);
+    (provenance: installer vs user), and `flatpak.py` (any distribution);
   - `etcscan.py`, `homescan.py` and `rules.py` handle discovery and the built-in rules.
 - **Comparison and decisions:**
   - `compare.py` matches two inventories (`validate()` guards peer data);
@@ -87,7 +87,7 @@ CI (`.github/workflows/ci.yml`) runs ruff and the tests on Python 3.12 and 3.13.
   attacker's side.
 - **Change both ends of a wire together.** The local CLI and the peer helper (`_machine`,
   `content`), the inventory and session schemas, and their docs change in the same
-  commit. Bump a schema version (`sameish.inventory/0`, …) when its format changes.
+  commit. Bump a schema version (`sameish.inventory/1`, …) when its format changes.
 - **Scope your completion claims.** "Done" means every item raised, including review
   findings, not every item you were tracking. Say which is which.
 - **Leave other processes alone.** Never stop a process you didn't start, and never

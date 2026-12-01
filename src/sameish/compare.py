@@ -71,6 +71,9 @@ def validate(inv: Any, label: str) -> dict[str, Any]:
     _check_strings(inv, label)
     for r in resources:
         attrs = r.get("attrs", {})
+        if r["kind"] in FLATPAK_KINDS:
+            _validate_flatpak(r, label)
+            continue
         if r.get("scope") == "user" and r["kind"] != "managed-link" and not canonical_home_id(r["id"]):
             raise InventoryError(f"{label}: unexpected home path {r['id']!r}")
         for key in ("contents", "managed_files"):
@@ -91,6 +94,28 @@ def validate(inv: Any, label: str) -> dict[str, Any]:
             for e in index.values()):
         raise InventoryError(f"{label}: malformed package index")
     return inv
+
+
+FLATPAK_KINDS = ("flatpak-app", "flatpak-remote")
+
+
+def _validate_flatpak(r: dict[str, Any], label: str) -> None:
+    """Flatpak records name things that end up in commands: hold them to flatpak's own rules."""
+    from .providers import flatpak as fp
+
+    attrs = r.get("attrs", {})
+    inst = attrs.get("installation")
+    ok = inst in fp.INSTALLATIONS and r.get("scope") == inst
+    if r["kind"] == "flatpak-app":
+        ok = ok and fp.valid_app(r["id"]) and fp.valid_remote(attrs.get("origin")) \
+            and fp.valid_branch(attrs.get("branch"))
+        for key in ("origin_url", "version", "name", "arch"):
+            ok = ok and isinstance(attrs.get(key, ""), str) and len(attrs.get(key, "")) <= fp.MAX_URL
+    else:
+        ok = ok and fp.valid_remote(r["id"]) and isinstance(attrs.get("url"), str) \
+            and len(attrs["url"]) <= fp.MAX_URL
+    if not ok:
+        raise InventoryError(f"{label}: malformed Flatpak record {str(r['id'])[:80]!r}")
 
 
 @dataclass
@@ -193,11 +218,16 @@ class Comparison:
     same: dict[str, str] = field(default_factory=dict)
     package_matches_left: list[PackageMatch] = field(default_factory=list)  # chosen on left, not on right
     package_matches_right: list[PackageMatch] = field(default_factory=list)
+    # Flatpak apps by app ID; flatpak_apps holds each side's installs: id -> (left, right).
+    flatpak_only_left: list[str] = field(default_factory=list)
+    flatpak_only_right: list[str] = field(default_factory=list)
+    flatpak_both: int = 0
+    flatpak_apps: dict[str, tuple[list | None, list | None]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "schema": "sameish.comparison/0",
+            "schema": "sameish.comparison/1",  # /1: Flatpak apps
             "left": self.left,
             "right": self.right,
             "home": {
@@ -214,6 +244,8 @@ class Comparison:
                 "left_on_right": [m.__dict__ for m in self.package_matches_left],
                 "right_on_left": [m.__dict__ for m in self.package_matches_right],
             },
+            "flatpak": {"installed_on_both": self.flatpak_both, "only_left": self.flatpak_only_left,
+                        "only_right": self.flatpak_only_right},
             "notes": self.notes,
         }
 
@@ -331,6 +363,10 @@ def compare(left: dict[str, Any], right: dict[str, Any], equivalences=None) -> C
         cmp.notes.append("packages not compared: not inventoried on both machines")
     else:
         _compare_packages(cmp, left, right, equivalences)
+    if "flatpak" in both:
+        _compare_flatpak(cmp, left, right)
+    else:
+        cmp.notes.append("Flatpak apps not compared: not inventoried on both machines")
     cmp.notes.append("home settings are compared by content fingerprint; values are not shown")
     return cmp
 
@@ -380,6 +416,29 @@ def _compare_home(cmp: Comparison, left: dict[str, Any], right: dict[str, Any]) 
     sl, sr = _linked_stow_packages(left), _linked_stow_packages(right)
     cmp.stow_only_left, cmp.stow_only_right = sorted(sl - sr), sorted(sr - sl)
     cmp.same.update({f"stow:{p}": "linked" for p in sl & sr})
+
+
+def flatpak_apps(inv: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """Installed Flatpak apps by app ID: one entry per installation that has it."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for r in inv["resources"]:
+        if r["kind"] == "flatpak-app":
+            a = r.get("attrs", {})
+            out.setdefault(r["id"], []).append({k: a.get(k, "") for k in (
+                "installation", "origin", "origin_url", "branch", "arch", "version", "name")})
+    for entries in out.values():
+        entries.sort(key=lambda e: e["installation"])
+    return out
+
+
+def _compare_flatpak(cmp: Comparison, left: dict[str, Any], right: dict[str, Any]) -> None:
+    # Same-ish: the same app ID counts as the same app, whichever remote, branch or installation.
+    fl, fr = flatpak_apps(left), flatpak_apps(right)
+    cmp.flatpak_only_left, cmp.flatpak_only_right = sorted(set(fl) - set(fr)), sorted(set(fr) - set(fl))
+    cmp.flatpak_both = len(set(fl) & set(fr))
+    cmp.same.update({f"flatpak:{a}": "installed" for a in set(fl) & set(fr)})
+    for a in set(fl) ^ set(fr):
+        cmp.flatpak_apps[a] = (fl.get(a), fr.get(a))
 
 
 def _index(inv: dict[str, Any]) -> dict[str, dict[str, Any]]:

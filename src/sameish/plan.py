@@ -24,8 +24,15 @@ DANGEROUS_UNITS = re.compile(
     r"^(debug-shell|rescue|emergency|getty@.*|serial-getty@.*|container-getty@.*|console-getty|"
     r"cockpit.*|telnet.*|rsh.*|rlogin.*|vnc.*|x11vnc.*|xrdp.*)\.?(service|socket|target)?$")
 
-KIND_ORDER = ["package-install", "package-mark", "file-write", "file-delete", "keys-patch",
-              "stow-link", "service-enable", "stow-unlink", "service-disable", "package-remove"]
+KIND_ORDER = ["package-install", "package-mark", "flatpak-install", "file-write", "file-delete", "keys-patch",
+              "stow-link", "service-enable", "stow-unlink", "service-disable", "flatpak-remove", "package-remove"]
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def peer_text(value: Any, limit: int = 300) -> str:
+    """Text a machine sent back (an error, a reason), safe to show in a terminal or page."""
+    return _CONTROL.sub(" ", str(value))[:limit]
 
 
 @dataclass
@@ -100,10 +107,13 @@ def build_plan(cmp, items: list[Item], decisions: dict[str, dict[str, Any]], inv
             _plan_service(plan, item, src)
         elif item.area == "stow":
             _plan_stow(plan, item, src, inv)
+        elif item.area == "flatpak":
+            _plan_flatpak(plan, item, src)
 
     _plan_key_decisions(plan, by_key, decisions, side_of_key, inv)
     _resolve_packages(plan, pkg_requests, inv, machines, refresh_metadata, equivalences)
     _probe_units_and_stow(plan, machines)
+    _probe_flatpak(plan, machines, refresh_metadata)
     plan.ops.sort(key=lambda o: (o.target, KIND_ORDER.index(o.kind) if o.kind in KIND_ORDER else 99, o.item))
     return plan
 
@@ -331,8 +341,75 @@ def _probe_units_and_stow(plan: Plan, machines: dict[str, Machine]) -> None:
         if len(answers) != len(ops):  # never leave an unchecked operation "ready"
             answers = [{"error": "the machine didn't answer every check; plan again"}] * len(ops)
         for o, a in zip(ops, answers, strict=True):
-            if o.kind == "service-enable" and not a.get("exists"):
+            a = a if isinstance(a, dict) else {"error": "unexpected answer"}
+            if o.kind == "service-enable" and a.get("exists") is not True:
                 o.status = "blocked"
-                o.reason = a.get("error") or "unit not installed there (install its package first, then plan again)"
-            elif o.kind == "stow-link" and not a.get("ok"):
-                o.status, o.reason = "blocked", a.get("error", "stow check failed")
+                o.reason = peer_text(a.get("error") or "unit not installed there (install its package first, then plan again)")
+            elif o.kind == "stow-link" and a.get("ok") is not True:
+                o.status, o.reason = "blocked", peer_text(a.get("error", "stow check failed"))
+
+
+# --- Flatpak ------------------------------------------------------------------------------
+
+
+def _plan_flatpak(plan: Plan, item: Item, src: str) -> None:
+    from .providers import flatpak as fp
+
+    app = item.title
+    side = "left" if item.state.endswith("left") else "right"
+    installs = ((item.left if side == "left" else item.right) or {}).get("installed") or []
+    if not installs or not fp.valid_app(app):
+        verb, dest = ("install", other(side)) if src == side else ("remove", side)
+        plan.ops.append(Op(item.key, dest, f"flatpak-{verb}", f"{verb} {app}", status="blocked",
+                           reason="unexpected Flatpak app record"))
+        return
+    if src == side:
+        e = installs[0]
+        name = f" ({e['name']})" if e.get("name") and e["name"] != app else ""
+        op = Op(item.key, other(side), "flatpak-install", f"install {app}{name}",
+                privileged=e["installation"] == "system",
+                params={"app": app, "name": e.get("name", ""), "branch": e["branch"], "origin": e["origin"],
+                        "url": e.get("origin_url", ""), "installation": e["installation"], "remote": None})
+        if not fp.valid_branch(e.get("branch")) or not fp.valid_remote(e.get("origin")):
+            op.status, op.reason = "blocked", "unexpected Flatpak branch or remote name"
+        plan.ops.append(op)
+        return
+    for e in installs:
+        inst = e["installation"]
+        op = Op(item.key, side, "flatpak-remove", f"remove {app} ({_where(inst)})", privileged=inst == "system",
+                destructive=True, params={"app": app, "branch": e["branch"], "installation": inst})
+        if inst not in fp.INSTALLATIONS or not fp.valid_branch(e.get("branch")):
+            op.status, op.reason = "blocked", "unexpected Flatpak installation or branch"
+        plan.ops.append(op)
+
+
+def _where(inst: str) -> str:
+    return "for your user" if inst == "user" else "system-wide"
+
+
+def _probe_flatpak(plan: Plan, machines: dict[str, Machine], refresh: bool) -> None:
+    """Ask each destination where it would install from. Nothing is ready until it answered."""
+    from .providers import flatpak as fp
+
+    for side in ("left", "right"):
+        ops = [o for o in plan.ops if o.target == side and o.status == "ready" and o.kind == "flatpak-install"]
+        if not ops:
+            continue
+        reqs = [{"kind": "flatpak", **{k: o.params[k] for k in ("app", "branch", "origin", "url", "installation")}}
+                for o in ops]
+        try:
+            answers = machines[side].probe(reqs, refresh_metadata=refresh)
+        except Exception as exc:
+            answers = [{"error": str(exc)}] * len(ops)
+        if not isinstance(answers, list) or len(answers) != len(ops):
+            answers = [{"error": "the machine didn't answer every check; plan again"}] * len(ops)
+        for o, a in zip(ops, answers, strict=True):
+            a = a if isinstance(a, dict) else {}
+            if a.get("ok") is not True:
+                o.status, o.reason = "blocked", peer_text(a.get("error") or "couldn't check where to install it from")
+            elif a.get("installation") not in fp.INSTALLATIONS or not fp.valid_remote(a.get("remote")):
+                o.status, o.reason = "blocked", "the machine gave an unexpected answer"
+            else:
+                o.params.update(remote=a["remote"], installation=a["installation"])
+                o.privileged = a["installation"] == "system"
+                o.summary += f" from {a['remote']}, {_where(a['installation'])}"

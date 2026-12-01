@@ -128,6 +128,7 @@ sameish same arch:vulkan-radeon fedora:mesa-vulkan-drivers   # confirm a counter
 |---|---|---|
 | Packages | what *you* chose, not dependencies or what the installer picked | install reasons plus `pacman.log` / dnf history |
 | System config | `/etc` files changed from the package defaults, and files packages don't own | package checksums (`pacman`, `rpm -V`) |
+| Flatpak | installed apps, and the remote each came from | `flatpak list`; installs only from a remote with the same URL |
 | Services | units you enabled | links in `/etc/systemd` |
 | Home | dotfiles and `~/.config` | content fingerprints; drill-down on demand |
 | Stow | settings managed by GNU Stow | compared by their source file; writes go to the source |
@@ -174,8 +175,9 @@ laptop and a Fedora desktop) and is now shared in case it's useful to you.
 - **Settings:** the top level of `~/.config` and your dotfiles. App defaults can't be
   known in general, so on a single machine most settings are "present"; comparing two
   machines is where differences become meaningful.
-- **Not yet covered:** Flatpak, software installed outside the package manager
-  (`~/.local/bin`, `cargo`, `uv tool`, `mise`), GSettings/dconf values, `~/.local`.
+- **Not yet covered:** software installed outside the package manager
+  (`~/.local/bin`, `cargo`, `uv tool`, `mise`), Flatpak app data and permission
+  overrides, GSettings/dconf values, `~/.local`.
 
 ## More detail
 

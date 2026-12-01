@@ -111,3 +111,15 @@ def arch_root(tmp_path: Path) -> Path:
 
 
 needs_non_root = pytest.mark.skipif(os.geteuid() == 0, reason="permission tests need a non-root user")
+
+
+@pytest.fixture
+def machines(tmp_path):
+    """Two fake machines; the desktop has Flathub system-wide, offering Obsidian."""
+    from test_apply import FakeMachine, make_machine
+    from test_flatpak import FLATHUB, dest_runner
+
+    lroot, lhome = make_machine(tmp_path, "laptop")
+    rroot, rhome = make_machine(tmp_path, "desktop")
+    right = dest_runner(system=f"flathub\t{FLATHUB}\t\n", offers={("system", "flathub"): ["md.obsidian.Obsidian"]})
+    return {"left": FakeMachine(lhome, lroot), "right": FakeMachine(rhome, rroot, right)}

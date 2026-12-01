@@ -8,7 +8,7 @@ differences are classified, and what apply does.
 ```sh
 sameish inspect          # human summary; hides machine-specific, generated, sensitive items
 sameish inspect --all    # include hidden categories
-sameish inspect --json   # versioned inventory (schema sameish.inventory/0)
+sameish inspect --json   # versioned inventory (schema sameish.inventory/1)
 sameish inspect --no-home  # skip home directory discovery
 sameish ui HOST          # review in your browser (local web UI, like fish_config)
 sameish compare HOST     # this machine vs an SSH host (nothing installed there)
@@ -83,8 +83,32 @@ directories.
     are excluded without being read.
   - Everything else is **unclassified**: present, but without a baseline to tell
     your changes from app defaults. It is never labelled a customization.
+- **Flatpak apps** (runs on any distro): `flatpak list --app` and `flatpak remotes`
+  for the user and system installations. Runtimes are left out, like package
+  dependencies. Each app records its remote, that remote's URL, its branch and
+  whether it's installed for your user or system-wide. Apps in other (custom)
+  installations are reported in the coverage notes and not compared. The output
+  parsed is flatpak's plain, tab-separated form, which it prints whenever its output
+  isn't a terminal (checked against flatpak 1.18's source).
 - **Hidden** (shown with `--all`, always in JSON): machine identity and hardware
   layout, generated state, secrets. See `src/sameish/rules.py`.
+
+## Flatpak apps
+
+A Flatpak app has the same app ID on every distribution, so there's no name matching
+to do: the same ID on both machines counts as the same app, same-ish, whichever
+remote, branch or installation each one uses. An app on one machine only becomes an
+item ("Install on desktop" or "Remove on laptop"). A version update doesn't reopen a
+decision you made.
+
+Remote names are local labels, so the source is matched by URL. When you plan an
+install, the destination machine looks for a remote with the same URL as the one the
+app came from. It tries the same installation (user or system) first, then the other
+one, and checks that the remote offers the app on its architecture (`flatpak
+remote-ls --cached`, which re-downloads only if the cache can't be used). If no remote
+matches, or one with the same name points somewhere else, the install is blocked with
+the reason. Sameish never adds a remote: a peer's URL is never turned into a new
+software source on your machine.
 
 ## Can a package be reconciled?
 
@@ -208,6 +232,7 @@ probes. It asks:
 
 - which package provides this in its repositories (`pacman -Si`/`-F`; `dnf -C
   repoquery`, or with `--refresh-metadata`, a dnf metadata download);
+- where a Flatpak app would come from (see [Flatpak apps](#flatpak-apps));
 - whether the unit exists;
 - whether `stow --no` reports a conflict.
 
@@ -219,6 +244,9 @@ time:
 - **Packages:** installs are batched into one native command (`pacman -S --needed`
   / `dnf install`), run interactively so the package manager's own confirmation and
   sudo prompt appear. Remote commands run over `ssh -t`.
+- **Flatpak apps:** `flatpak install --user|--system -- REMOTE APP//BRANCH`, one
+  app at a time, interactively, so flatpak's own confirmation appears. It brings the
+  runtime the app needs. System-wide installs run with sudo; user installs never do.
 - **Files:** each file is re-checked right before writing. If either side changed
   since the plan, it stops. The old file is backed up under
   `$XDG_STATE_HOME/sameish/backups/<time>/`, and the new one is written atomically
@@ -229,7 +257,7 @@ time:
   a secret, is refused.
 - **Services:** units that affect network or remote access (sshd, NetworkManager,
   firewalls, VPNs…) are never changed automatically.
-- **Removals:** removing packages, files, services or Stow links happens only with
+- **Removals:** removing packages, Flatpak apps, files, services or Stow links happens only with
   `--allow-removals`.
 - **Failures:** it stops at the first failure and reports what was done.
 
@@ -245,8 +273,10 @@ time:
   daemon rewriting its own state, can be misattributed.
 - Original package file contents are not recovered.
 - Home: there are no per-app baselines, so on a single machine most `~/.config` content
-  is unclassified. `~/.local`, Flatpak data and GSettings/dconf values are not inspected.
+  is unclassified. `~/.local`, Flatpak app data (`~/.var/app`) and GSettings/dconf
+  values are not inspected.
 - Not yet inspected: systemd runtime state/presets/masks, hardware/environment facts,
-  software installed outside the package manager (`~/.local/bin`, cargo, npm, uv tool, mise), Flatpak.
+  software installed outside the package manager (`~/.local/bin`, cargo, npm, uv tool, mise),
+  Flatpak permission overrides (`flatpak override`).
 - Account and group changes (`/etc/passwd`, `/etc/group`) are hidden as machine-specific
   until there is a proper model for them.

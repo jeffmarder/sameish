@@ -111,6 +111,17 @@ def _command(op: Op, machine: Machine) -> list[str]:
             raise ApplyError("invalid unit name")
         return ["systemctl"] + (["--user"] if op.params.get("scope") == "user" else []) + \
                ["enable" if op.kind == "service-enable" else "disable", "--", unit]
+    if op.kind in ("flatpak-install", "flatpak-remove"):
+        from .providers import flatpak as fp
+        app, branch, inst = op.params.get("app"), op.params.get("branch"), op.params.get("installation")
+        if not (fp.valid_app(app) and fp.valid_branch(branch) and inst in fp.INSTALLATIONS):
+            raise ApplyError("invalid Flatpak app, branch or installation")
+        if op.kind == "flatpak-remove":
+            return ["flatpak", "uninstall", f"--{inst}", "--", f"{app}//{branch}"]
+        if not fp.valid_remote(op.params.get("remote")):
+            raise ApplyError("invalid Flatpak remote")
+        # flatpak asks before installing, and pulls in the runtime the app needs.
+        return ["flatpak", "install", f"--{inst}", "--", op.params["remote"], f"{app}//{branch}"]
     if op.kind in ("stow-link", "stow-unlink"):
         d = op.params["dir"]
         if not d.startswith("~/") or ".." in d.split("/") or not SAFE_NAME.match(op.params["package"]):

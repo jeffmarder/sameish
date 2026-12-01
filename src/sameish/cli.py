@@ -85,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--refresh-metadata", action="store_true",
                         help="let dnf download repository metadata when looking up packages (network)")
         sp.add_argument("--allow-removals", action="store_true",
-                        help="include removals (packages, files, services, Stow links)")
+                        help="include removals (packages, Flatpak apps, files, services, Stow links)")
         if name == "plan":
             sp.add_argument("--json", action="store_true", help="emit the plan as JSON")
 

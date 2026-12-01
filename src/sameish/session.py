@@ -31,7 +31,7 @@ STATE_SCHEMA = "sameish.decisions/0"
 @dataclass
 class Item:
     key: str
-    area: str  # "package", "home", "service", "stow"
+    area: str  # "package", "home", "service", "stow", "flatpak"
     title: str
     state: str
     left: dict[str, Any] | None
@@ -96,6 +96,17 @@ def build_items(cmp: Comparison) -> list[Item]:
                 left={"linked": True} if side == "left" else None,
                 right={"linked": True} if side == "right" else None,
                 fingerprint=_fp("stow", mk[side], pkg),
+            ))
+
+    for side, apps in (("left", cmp.flatpak_only_left), ("right", cmp.flatpak_only_right)):
+        for app in apps:
+            installs = cmp.flatpak_apps.get(app, (None, None))[0 if side == "left" else 1] or []
+            value = {"installed": installs}
+            items.append(Item(
+                key=f"flatpak:{app}", area="flatpak", title=app, state=f"only-{side}",
+                left=value if side == "left" else None, right=value if side == "right" else None,
+                # Updates and version changes don't reopen a decision; only which machine has it.
+                fingerprint=_fp("flatpak", mk[side], app),
             ))
 
     # Packages: one item per package (or matched pair across distributions).
@@ -260,6 +271,8 @@ def _side_value(item: Item, side: str) -> str | None:
         return "enabled"
     if item.area == "stow":
         return "linked"
+    if item.area == "flatpak":
+        return "installed"
     return None
 
 
