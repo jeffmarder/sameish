@@ -53,6 +53,8 @@ NOT_INCLUDED = [
     "caches, logs and other generated files",
     "app data under ~/.local/share (except ~/.local/bin and Flatpak overrides), and Flatpak app data in ~/.var",
     "programs you installed by hand in ~/.local/bin (their names are kept; scripts are kept in full)",
+    "saved network connections (Wi-Fi, VPN, WireGuard): their files hold passwords and keys, so you'll "
+    "add your networks again after restoring",
     "/etc changes outside the places people configure (listed by name: `sameish unpack FILE`)",
     "/etc files only root can read, unless you use --sudo",
 ]

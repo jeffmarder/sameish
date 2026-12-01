@@ -328,7 +328,10 @@ created 0600 and never overwritten. It's broad on purpose, because it may be the
 - all GSettings values.
 
 Never in it: secrets (keys, credentials, password stores, browser and app profiles, command
-history, any file containing a private key), generated files and caches, app data. The command
+history, any file containing a private key), generated files and caches, app data. Saved network
+connections (NetworkManager, iwd, WireGuard) stay out whole rather than with the passwords cut
+out: telling secret lines from settings in every format is a promise Sameish can't keep reliably.
+You add your Wi-Fi networks and VPNs again after restoring. The command
 prints what it saved, what it couldn't capture and why, and what's never included.
 
 Restoring is selective. Any command that takes a machine also takes a snapshot file:
