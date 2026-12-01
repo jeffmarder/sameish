@@ -46,6 +46,8 @@ every machine, you'll be happier with tools built for that discipline: a Git
 repo with GNU Stow, [chezmoi](https://www.chezmoi.io/), Ansible, or
 [Nix](https://nixos.org/)/Home Manager.
 
+![The Linux Configuration Tool Quadrant: Sameish alone in the "It Probably Shouldn't Work, But It Does" quadrant](docs/quadrant.png)
+
 Or you can keep your machines same-ish.
 
 ![Sameish showing how same-ish a laptop and a desktop are](docs/screenshots/overview.png)
