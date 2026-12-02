@@ -202,3 +202,13 @@ def test_sockets_in_a_config_dir_are_ignored_not_partial(tmp_path, monkeypatch):
     assert res.attrs["contents_partial"] is False
     assert set(res.attrs["contents"]) == {"config.toml"}
     assert res.attrs["files"] == 1
+
+
+def test_herdr_session_state_is_not_a_setting(tmp_path):
+    home = tmp_path / "h"
+    app = home / ".config" / "herdr"
+    app.mkdir(parents=True)
+    (app / "config.toml").write_text("x = 1\n")
+    (app / "session.json").write_text('{"panes": []}\n')
+    res = next(r for r in scan_home(home, root=tmp_path / "root").resources if r.id == "~/.config/herdr")
+    assert set(res.attrs["contents"]) == {"config.toml"}

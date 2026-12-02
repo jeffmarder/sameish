@@ -128,7 +128,10 @@ directories.
   parsed is flatpak's plain, tab-separated form, which it prints whenever its output
   isn't a terminal (checked against flatpak 1.18's source).
 - **Hidden** (shown with `--all`, always in JSON): machine identity and hardware
-  layout, generated state, secrets. See `src/sameish/rules.py`.
+  layout, generated state, secrets. See `src/sameish/rules.py` and `homescan.HOME_RULES`.
+  This machine's home rules also apply to the file lists inside folders that come from the
+  other machine or a snapshot, so a file excluded here (an app's session state, a key) is
+  never offered, even from a snapshot made before the rule existed.
 
 ## Flatpak apps
 

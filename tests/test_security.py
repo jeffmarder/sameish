@@ -403,3 +403,20 @@ def test_package_names_from_a_peer_cant_become_emerge_options():
                 params={"family": "gentoo", "names": ["media-gfx/gimp", bad]})
         with pytest.raises(ApplyError):  # one bad name refuses the whole command, never drops it
             _command(op, None)
+
+
+def test_peer_folder_lists_are_held_to_this_machines_home_rules():
+    """A peer (or an old snapshot) listing a secret or app-state file inside a folder never gets it
+    offered: this machine's rules decide, not the peer's."""
+    inv = copy.deepcopy(RIGHT)
+    inv["resources"].append({"kind": "config-dir", "id": "~/.config/herdr", "scope": "user",
+                             "classification": "candidate", "status": "present",
+                             "attrs": {"contents": {"config.toml": "sha256:a", "session.json": "sha256:b",
+                                                    "cache/x": "sha256:c"}}})
+    inv["resources"].append({"kind": "config-dir", "id": "~/.config", "scope": "user",
+                             "classification": "candidate", "status": "present",
+                             "attrs": {"contents": {"keepassxc/keys": "sha256:d", "app.conf": "sha256:e"}}})
+    out = validate(inv, "peer")
+    by_id = {r["id"]: r for r in out["resources"]}
+    assert by_id["~/.config/herdr"]["attrs"]["contents"] == {"config.toml": "sha256:a"}
+    assert by_id["~/.config"]["attrs"]["contents"] == {"app.conf": "sha256:e"}

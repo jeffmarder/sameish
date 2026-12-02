@@ -82,6 +82,8 @@ def validate(inv: Any, label: str) -> dict[str, Any]:
         for key in ("contents", "managed_files"):
             if key in attrs and attrs[key] is not None and not _str_map(attrs[key]):
                 raise InventoryError(f"{label}: malformed {key} for {r['id']}")
+        if r["kind"] == "config-dir" and isinstance(attrs.get("contents"), dict):
+            _apply_home_rules(r["id"], attrs["contents"])
         for key in ("fingerprint", "target"):
             if attrs.get(key) is not None and not isinstance(attrs[key], str):
                 raise InventoryError(f"{label}: malformed {key} for {r['id']}")
@@ -377,6 +379,19 @@ def _home(inv: dict[str, Any]) -> dict[str, dict[str, Any]]:
         and r["kind"] in ("config-file", "config-dir", "symlink")
         and r.get("status") != "stow-dir"
     }
+
+
+def _apply_home_rules(ident: str, contents: dict[str, str]) -> None:
+    """Drop files this machine's rules call secret or app state from a folder's file list, so a
+    snapshot made before a rule existed, or a peer with other rules, never offers them."""
+    from .homescan import HOME_RULES
+    from .model import Classification
+    from .rules import classify
+
+    for rel in list(contents):
+        rule = classify(f"{ident}/{rel}", False, HOME_RULES)
+        if rule is not None and rule.classification in (Classification.SENSITIVE, Classification.GENERATED):
+            del contents[rel]
 
 
 def _contents(r: dict[str, Any]) -> dict[str, str] | None:
