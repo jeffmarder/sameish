@@ -238,6 +238,9 @@ def _resolve_packages(plan: Plan, pkg_requests, inv, machines, refresh: bool, eq
                 op.params["names"] = cands
                 if cands != [name]:
                     op.summary = f"install {', '.join(cands)} (as {name}: {'; '.join(av.get('evidence', []))})"
+                if av.get("keywords") in ("testing", "none", "unknown"):
+                    from .portagerepo import keyword_note
+                    op.status, op.reason = "needs-review", keyword_note(av) or "not keyworded for this machine"
             elif status in ("other-name", "possible"):
                 op.status = "needs-review"
                 op.reason = f"maybe {' or '.join(cands[:4])} ({'; '.join(av.get('evidence', []))})"

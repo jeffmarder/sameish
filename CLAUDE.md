@@ -39,7 +39,8 @@ CI (`.github/workflows/ci.yml`) runs ruff and the tests on Python 3.12 and 3.13.
 - **Comparison and decisions:**
   - `compare.py` matches two inventories (`validate()` guards peer data);
   - `session.py` builds the items and stores decisions and the last agreed state;
-  - `availability.py`, `repo.py` and `equivalence.py` do cross-distro package matching;
+  - `availability.py`, `repo.py` and `equivalence.py` do cross-distro package matching
+    (`portagerepo.py` reads a Gentoo machine's ebuild repositories offline);
   - `overview.py` builds the same-ish meter and the diary (package history, file times, syncs).
 - **Changes:** `plan.py` checks operations against each machine; `apply.py` carries
   them out; `machine.py` holds the per-machine reads, guarded writes and probes,

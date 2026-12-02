@@ -5,6 +5,8 @@ metadata (no mapping database), cache-only by default."""
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from .runner import Runner
@@ -165,9 +167,14 @@ def _project_url(u: str) -> bool:
     return "/" in u and len(u.split("/", 1)[1]) > 1
 
 
+def _same(c: str) -> str:
+    return c
+
+
 def find_candidates(pkg: dict[str, Any], index: dict[str, dict[str, str]],
                     providers: dict[str, list[str]], by_token: dict[str, set[str]],
-                    by_url: dict[str, set[str]]) -> dict[str, Any]:
+                    by_url: dict[str, set[str]], bare: Callable[[str], str] = _same) -> dict[str, Any]:
+    """bare turns an index key into the name to compare (Gentoo keys carry a category)."""
     name = pkg.get("name", "")
     if name in index:
         return {"status": "same-name", "candidates": [name], "evidence": ["same package name"]}
@@ -182,8 +189,10 @@ def find_candidates(pkg: dict[str, Any], index: dict[str, dict[str, str]],
     norm = normalize_name(name)
     for t in set(_name_tokens(norm)):
         for cand in by_token.get(t, ()):
-            if normalize_name(cand) == norm:
-                add(cand, 85, f"same name apart from packaging suffix/prefix ({cand})")
+            if normalize_name(bare(cand)) == norm:
+                # The unsuffixed one first: libreoffice-fresh is libreoffice before libreoffice-bin.
+                exact = bare(cand).lower().replace("_", "-") == norm
+                add(cand, 86 if exact else 85, f"same name apart from packaging suffix/prefix ({cand})")
     for path in pkg.get("bins", []):
         for cand in providers.get(path, []):
             add(cand, 80, f"provides {path}")
@@ -197,7 +206,7 @@ def find_candidates(pkg: dict[str, Any], index: dict[str, dict[str, str]],
         # Candidates sharing a name part, kept only if one name's parts all appear in the other's.
         pool = set().union(*(by_token.get(t, set()) for t in toks))
         for cand in pool:
-            if cand == name or not related_names(name, cand):
+            if cand == name or not related_names(name, bare(cand)):
                 continue
             other = _tokens(index[cand].get("description", ""))
             if len(other) < 2:
@@ -219,8 +228,115 @@ def find_candidates(pkg: dict[str, Any], index: dict[str, dict[str, str]],
     return {"status": "other-name" if best >= 75 else "possible", "candidates": top, "evidence": evidence}
 
 
-def search(family: str, runner: Runner, packages: list[dict[str, Any]], refresh: bool = False) -> dict[str, Any]:
+# Language libraries: Gentoo's category <-> the name prefix other distributions use.
+LANGUAGE_PREFIXES = {
+    "dev-python": {"arch": "python-", "fedora": "python3-"},
+    "dev-perl": {"arch": "perl-", "fedora": "perl-"},
+    "dev-ruby": {"arch": "ruby-", "fedora": "rubygem-"},
+}
+LANGUAGE_LABEL = {"dev-python": "Python", "dev-perl": "Perl", "dev-ruby": "Ruby"}
+
+
+def _bare(name: str) -> str:
+    return name.rsplit("/", 1)[-1]
+
+
+def _token_maps(index: dict[str, dict[str, Any]], bare: Callable[[str], str] = _same):
+    by_token: dict[str, set[str]] = {}
+    by_url: dict[str, set[str]] = {}
+    for n, meta in index.items():
+        for t in set(_name_tokens(normalize_name(bare(n)))):
+            by_token.setdefault(t, set()).add(n)
+        u = _url(meta.get("url", ""))
+        if _project_url(u):
+            by_url.setdefault(u, set()).add(n)
+    return by_token, by_url
+
+
+def _from_gentoo(pkg: dict[str, Any], family: str, index, providers, by_token, by_url) -> dict[str, Any]:
+    """A Gentoo package (category/name) looked up on Arch or Fedora."""
+    name = pkg["name"]
+    cat, pn = name.split("/", 1) if "/" in name else ("", name)
+    prefix = LANGUAGE_PREFIXES.get(cat, {}).get(family)
+    if prefix:
+        lower = {n.lower(): n for n in index}
+        hit = lower.get((prefix + pn).lower())
+        if hit:
+            return {"status": "other-name", "candidates": [hit],
+                    "evidence": [f"the same {LANGUAGE_LABEL[cat]} library, packaged as {hit}"]}
+    return find_candidates({**pkg, "name": pn}, index, providers, by_token, by_url)
+
+
+def gentoo_find(pkg: dict[str, Any], index: dict[str, dict[str, Any]], by_bare: dict[str, list[str]],
+                by_token, by_url) -> dict[str, Any]:
+    """A package from any distribution looked up in a Gentoo machine's ebuild repositories."""
+    from .compare import LIBRARY_CATEGORIES, NOT_SOFTWARE_CATEGORIES
+
+    name = pkg.get("name", "")
+    if "/" in name and name in index:
+        return {"status": "same-name", "candidates": [name], "evidence": ["same package name"]}
+    low = name.lower()
+    lower_index = None
+    for cat, prefixes in LANGUAGE_PREFIXES.items():
+        for prefix in sorted(set(prefixes.values()), key=len, reverse=True):
+            if "/" not in low and low.startswith(prefix) and len(low) > len(prefix):
+                lower_index = lower_index or {a.lower(): a for a in index}
+                hit = lower_index.get(f"{cat}/{low[len(prefix):]}")
+                if hit:
+                    return {"status": "other-name", "candidates": [hit],
+                            "evidence": [f"the same {LANGUAGE_LABEL[cat]} library, in Gentoo's {cat} category"]}
+    same = [a for a in by_bare.get(_bare(low), []) if a.split("/")[0] not in NOT_SOFTWARE_CATEGORIES and a != name]
+    if same:
+        software = [a for a in same if a.split("/")[0] not in LIBRARY_CATEGORIES]
+        if len(software) == 1 and "/" not in name:
+            return {"status": "same-name", "candidates": software, "evidence": ["same package name"]}
+        why = "same name in another category" if "/" in name else "same name in more than one category" \
+            if len(same) > 1 else "same name, but a library category"
+        return {"status": "possible", "candidates": sorted(same)[:6], "evidence": [why]}
+    found = find_candidates({**pkg, "name": _bare(name)}, index, {}, by_token, by_url, bare=_bare)
+    cands = found.get("candidates") or []
+    if found["status"] == "other-name" and all(c.split("/")[0] in LIBRARY_CATEGORIES for c in cands):
+        found = {**found, "status": "possible", "evidence": [*found["evidence"], "a library category"]}
+    return found
+
+
+def _gentoo_annotate(result: dict[str, Any], index: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Add what stands between a found ebuild and installing it: keywords and overlays."""
+    from .portagerepo import keyword_note, repo_note, this_arch
+
+    cands = result.get("candidates") or []
+    for c in cands:
+        entry = index.get(c, {})
+        for note in (keyword_note(entry), repo_note(entry)):
+            if note:
+                result.setdefault("evidence", []).append(f"{c}: {note}" if len(cands) > 1 else note)
+    if len(cands) == 1:
+        entry = index.get(cands[0], {})
+        result["keywords"] = entry.get("keywords")
+        result["arch"] = this_arch()
+        result["third_party"] = repo_note(entry) is not None
+    return result
+
+
+def search(family: str, runner: Runner, packages: list[dict[str, Any]], refresh: bool = False,
+           root: Path = Path("/")) -> dict[str, Any]:
     """Look up each package (name, url, description, bins) in this machine's repositories."""
+    if family == "gentoo":
+        from .portagerepo import gentoo_index
+
+        gindex, error, notes = gentoo_index(root)
+        if error:
+            return {"error": error, "results": {}}
+        by_bare: dict[str, list[str]] = {}
+        for atom in gindex:
+            by_bare.setdefault(_bare(atom).lower(), []).append(atom)
+        from .compare import NOT_SOFTWARE_CATEGORIES
+
+        software = {a: m for a, m in gindex.items() if a.split("/")[0] not in NOT_SOFTWARE_CATEGORIES}
+        by_token, by_url = _token_maps(software, _bare)
+        return {"error": None, "notes": notes, "results": {
+            p["name"]: _gentoo_annotate(gentoo_find(p, gindex, by_bare, by_token, by_url), gindex)
+            for p in packages if p.get("name")}}
     if family == "arch":
         index, error = arch_index(runner)
         providers = arch_bin_providers(runner, sorted({b for p in packages for b in p.get("bins", [])[:3]}))
@@ -231,23 +347,24 @@ def search(family: str, runner: Runner, packages: list[dict[str, Any]], refresh:
         return {"error": "no package manager support on this machine", "results": {}}
     if error:
         return {"error": error, "results": {}}
-    by_token: dict[str, set[str]] = {}
-    by_url: dict[str, set[str]] = {}
-    for n, meta in index.items():
-        for t in set(_name_tokens(normalize_name(n))):
-            by_token.setdefault(t, set()).add(n)
-        u = _url(meta.get("url", ""))
-        if _project_url(u):
-            by_url.setdefault(u, set()).add(n)
-    return {"error": None, "results": {p["name"]: find_candidates(p, index, providers, by_token, by_url)
-                                       for p in packages if p.get("name")}}
+    by_token, by_url = _token_maps(index)
+    return {"error": None, "results": {
+        p["name"]: (_from_gentoo(p, family, index, providers, by_token, by_url) if "/" in p["name"]
+                    else find_candidates(p, index, providers, by_token, by_url))
+        for p in packages if p.get("name")}}
 
 
-def query(family: str, runner: Runner, text: str, refresh: bool = False, limit: int = 40) -> dict[str, Any]:
+def query(family: str, runner: Runner, text: str, refresh: bool = False, limit: int = 40,
+          root: Path = Path("/")) -> dict[str, Any]:
     """Free-text search of this machine's repositories by name and description (for picking a
     counterpart by hand). Name matches rank first."""
-    index, error = arch_index(runner) if family == "arch" else fedora_index(runner, refresh) \
-        if family == "fedora" else ({}, "no package manager support on this machine")
+    if family == "gentoo":
+        from .portagerepo import gentoo_index
+
+        index, error, _notes = gentoo_index(root)
+    else:
+        index, error = arch_index(runner) if family == "arch" else fedora_index(runner, refresh) \
+            if family == "fedora" else ({}, "no package manager support on this machine")
     if error:
         return {"error": error, "results": []}
     words = [w for w in re.findall(r"[a-z0-9+.-]+", text.lower()) if w][:6]
@@ -258,7 +375,8 @@ def query(family: str, runner: Runner, text: str, refresh: bool = False, limit: 
         n, d = name.lower(), (meta.get("description") or "").lower()
         if not all(w in n or w in d for w in words):
             continue
-        rank = (0 if n == " ".join(words) else 1 if all(w in n for w in words) else 2, len(n), n)
+        exact = n == " ".join(words) or _bare(n) == " ".join(words)
+        rank = (0 if exact else 1 if all(w in n for w in words) else 2, len(n), n)
         scored.append((rank, {"name": name, "description": meta.get("description", ""), "url": meta.get("url", "")}))
     scored.sort(key=lambda x: x[0])
     return {"error": None, "results": [r for _, r in scored[:limit]]}

@@ -89,6 +89,7 @@ def enrich(items: list[Item], inv: dict[str, dict[str, Any]], machines: dict[str
         if found.get("error"):
             notes.append(f"package availability unknown on {'the left' if dest == 'left' else 'the right'} "
                          f"machine: {found['error']}")
+        notes.extend(str(n)[:300] for n in (found.get("notes") or [])[:10] if isinstance(n, str))
         for item, pkg in entries:
             av = found.get("results", {}).get(pkg["name"])
             if av is None:

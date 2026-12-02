@@ -172,7 +172,15 @@ the UI say which of these it is. It uses only each distribution's own metadata:
 
 Lookups are cache-only. On Fedora they read the system's dnf cache
 (`/var/cache/libdnf5`) read-only, then the user's. `--refresh-metadata` lets dnf
-download metadata instead. The UI's "Can't reconcile" filter lists the last two
+download metadata instead. On Gentoo they run nothing: they read the ebuild repositories
+listed in `repos.conf` (each one's `metadata/md5-cache`, or for a hand-made overlay without
+one, its ebuild names and literal `DESCRIPTION`/`HOMEPAGE`/`KEYWORDS` lines), as of the last
+sync. Language libraries map to Gentoo's categories (`python-requests`/`python3-requests` ↔
+`dev-python/requests`, `perl-` ↔ `dev-perl/`, `ruby-`/`rubygem-` ↔ `dev-ruby/`), in both
+directions. A Gentoo find also says what stands in the way of installing it: only in the
+testing branch (`~amd64`, unless `ACCEPT_KEYWORDS` or `package.accept_keywords` accepts it),
+not keyworded for the machine at all, or from an overlay (third-party). Package masks are
+not checked; emerge reports them itself. The UI's "Can't reconcile" filter lists the last two
 groups, so they can be marked "keep different" in one go.
 
 ### When metadata can't tell: confirm it yourself
@@ -375,7 +383,8 @@ on a specific machine, and checks each one against that machine with read-only
 probes. It asks:
 
 - which package provides this in its repositories (`pacman -Si`/`-F`; `dnf -C
-  repoquery`, or with `--refresh-metadata`, a dnf metadata download);
+  repoquery`, or with `--refresh-metadata`, a dnf metadata download; on Gentoo, the
+  ebuild repositories' metadata cache, read without running anything);
 - where a Flatpak app would come from (see [Flatpak apps](#flatpak-apps));
 - whether the unit exists;
 - whether `stow --no` reports a conflict;
@@ -423,7 +432,7 @@ time:
 - Arch, conventional Fedora and Gentoo only. Other distributions (and rpm-ostree systems) get
   home discovery only.
 - Gentoo: inventory and comparison only so far. Nothing is installed, removed or marked
-  there yet (the plan says so), packages aren't looked up in its repositories, and there's
+  there yet (the plan says so; it does say whether the package is in its repositories), and there's
   no package history (`/var/log/emerge.log` is usually readable by the `portage` group only).
   OpenRC services aren't inspected.
 - Runs unprivileged: root-only files are reported as unknown.

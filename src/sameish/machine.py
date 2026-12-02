@@ -227,11 +227,11 @@ def probe(requests: list[dict[str, Any]], home: Path, root: Path = Path("/"),
                         "tools": {t: runner.which(t) is not None for t in ("pacman", "dnf", "emerge", "sudo", "stow", "systemctl", "flatpak")}})
         elif kind == "query":
             from .repo import query
-            out.append(query(family, runner, str(req.get("text", ""))[:200], refresh_metadata))
+            out.append(query(family, runner, str(req.get("text", ""))[:200], refresh_metadata, root=root))
         elif kind == "search":
             from .repo import search
             pkgs = [p for p in req.get("packages", []) if isinstance(p, dict)][:2000]
-            out.append(search(family, runner, pkgs, refresh_metadata))
+            out.append(search(family, runner, pkgs, refresh_metadata, root=root))
         elif kind == "unit":
             unit = str(req.get("unit", ""))
             if not SAFE_NAME.match(unit):

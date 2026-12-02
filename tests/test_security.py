@@ -369,3 +369,21 @@ def test_name_checks_reject_a_trailing_newline():
                           (dconf.DIR, "/org/gnome/"), (dconf.KEY, "font-name"), (_HOST, "desktop")):
         assert pattern.match(good) and not pattern.match(good + "\n"), pattern.pattern
     assert split_pf("helix-25.07.1\n") is None
+
+
+def test_peer_repository_notes_are_capped_strings():
+    """A peer's search answer may carry notes; only short strings, and only a few, get through."""
+    from sameish.availability import enrich
+    from sameish.session import Item
+
+    class Hostile:
+        def probe(self, requests, refresh_metadata=False):
+            return [{"family": "gentoo"},
+                    {"error": None, "results": {}, "notes": ["x" * 10_000, {"html": "<script>"}, *["n"] * 50]}]
+
+    item = Item(key="package:fd", area="package", title="fd", state="only-left", left={"chosen": "fd"},
+                right=None, view="planned")
+    inv = {"left": {"host": {"os": {"ID": "arch"}}, "resources": []},
+           "right": {"host": {"os": {"ID": "gentoo"}}, "resources": []}}
+    notes = enrich([item], inv, {"left": None, "right": Hostile()})
+    assert all(isinstance(n, str) and len(n) <= 300 for n in notes) and len(notes) <= 10
