@@ -25,6 +25,8 @@ REPOS_CONF_DEFAULT = "usr/share/portage/config/repos.conf"
 REPOS_CONF = "etc/portage/repos.conf"
 MAKE_CONF = "etc/portage/make.conf"
 ACCEPT_KEYWORDS = "etc/portage/package.accept_keywords"
+OLD_KEYWORDS = "etc/portage/package.keywords"  # deprecated, still read by Portage
+KEYWORDS_FILE = "sameish"  # Sameish's own file inside package.accept_keywords/
 MAIN_REPO = "gentoo"
 # Machine names to Gentoo's architecture keywords.
 ARCH_KEYWORD = {"x86_64": "amd64", "aarch64": "arm64", "i686": "x86", "i586": "x86", "riscv64": "riscv",
@@ -79,7 +81,7 @@ def accept_settings(root: Path, arch: str) -> tuple[bool, dict[str, bool]]:
             words = m.group(1).split()
             testing_everywhere = f"~{arch}" in words or "~*" in words or "**" in words
     per_package: dict[str, bool] = {}
-    for f in _conf_files(root / ACCEPT_KEYWORDS):
+    for f in [*_conf_files(root / ACCEPT_KEYWORDS), *_conf_files(root / OLD_KEYWORDS)]:
         for line in _read(f).splitlines():
             parts = line.split("#", 1)[0].split()
             if not parts:
@@ -209,7 +211,7 @@ def keyword_note(entry: dict[str, Any], arch: str | None = None) -> str | None:
     arch = arch or entry.get("arch") or this_arch()
     state = entry.get("keywords")
     if state == "testing":
-        return f"only in Gentoo's testing branch (~{arch}): needs a package.accept_keywords entry"
+        return f"only in Gentoo's testing branch (~{arch}), not accepted on this machine yet"
     if state == "none":
         return f"no version is keyworded for {arch} (only live or untested ebuilds)"
     if state == "unknown":
@@ -222,3 +224,119 @@ def repo_note(entry: dict[str, Any]) -> str | None:
     if repos and MAIN_REPO not in repos:
         return f"from the {repos[0]} overlay (third-party)"
     return None
+
+
+# --- accepting testing-branch packages ------------------------------------------------------
+
+KEYWORDS_HEADER = "# Written by Sameish: testing-branch packages you chose to install. Safe to edit."
+KEYWORDS_LIMIT = 256 * 1024
+SAFE_ARCH = re.compile(r"^[a-z0-9][a-z0-9-]*\Z")
+SAFE_EXPECT = re.compile(r"^(absent|[0-9a-f]{64})\Z")
+
+
+def keywords_file_state(root: Path = Path("/")) -> dict[str, Any]:
+    """What Sameish's own package.accept_keywords file looks like now, read without following
+    links: {"form": dir | missing-dir | file | other, "expect": absent | sha256, "content": text}.
+    "file" means package.accept_keywords is a single file of yours: Sameish doesn't edit it."""
+    import hashlib
+    import stat as st_
+
+    base = root / ACCEPT_KEYWORDS
+    try:
+        st = os.lstat(base)
+    except FileNotFoundError:
+        return {"form": "missing-dir", "expect": "absent", "content": ""}
+    except OSError as exc:
+        return {"form": "other", "error": exc.strerror or str(exc)}
+    if st_.S_ISREG(st.st_mode):
+        return {"form": "file"}
+    if not st_.S_ISDIR(st.st_mode):
+        return {"form": "other", "error": "package.accept_keywords is neither a directory nor a file"}
+    try:
+        fd = os.open(base / KEYWORDS_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return {"form": "dir", "expect": "absent", "content": ""}
+    except OSError as exc:
+        return {"form": "other", "error": f"{KEYWORDS_FILE}: {exc.strerror or exc}"}
+    try:
+        if not st_.S_ISREG(os.fstat(fd).st_mode):
+            return {"form": "other", "error": f"{KEYWORDS_FILE} is not a regular file"}
+        data = os.read(fd, KEYWORDS_LIMIT + 1)
+    finally:
+        os.close(fd)
+    if len(data) > KEYWORDS_LIMIT:
+        return {"form": "other", "error": f"{KEYWORDS_FILE} is unexpectedly large"}
+    return {"form": "dir", "expect": hashlib.sha256(data).hexdigest(), "content": data.decode("utf-8", "replace")}
+
+
+# Runs as root (sudo -- python3 -I -c KEYWORDS_SCRIPT EXPECT ARCH ATOM...). A fixed program: its
+# arguments are checked again here, it writes only /etc/portage/package.accept_keywords/sameish,
+# refuses if that file changed since the plan read it, never follows a link, and replaces the file
+# atomically (Portage ignores the dot-named temporary file). Kept to plain Python 3 for any peer.
+KEYWORDS_SCRIPT = r"""
+import hashlib, os, re, stat, sys
+args = sys.argv[1:]
+ATOM = re.compile(r"[A-Za-z0-9_][A-Za-z0-9+_.-]*/[A-Za-z0-9_][A-Za-z0-9+_-]*")
+if (len(args) < 3 or not re.fullmatch(r"absent|[0-9a-f]{64}", args[0])
+        or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", args[1]) or not all(ATOM.fullmatch(a) for a in args[2:])):
+    sys.exit("sameish: invalid arguments; nothing written")
+expect, arch, atoms = args[0], args[1], args[2:]
+base = "/etc/portage"
+d = base + "/package.accept_keywords"
+if not stat.S_ISDIR(os.lstat(base).st_mode):
+    sys.exit("sameish: /etc/portage is not a directory; nothing written")
+try:
+    st = os.lstat(d)
+except FileNotFoundError:
+    os.mkdir(d, 0o755)
+    st = os.lstat(d)
+if not stat.S_ISDIR(st.st_mode):
+    sys.exit("sameish: " + d + " is not a directory; nothing written")
+path = d + "/sameish"
+try:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+except FileNotFoundError:
+    data = None
+else:
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            sys.exit("sameish: " + path + " is not a regular file; nothing written")
+        data = b""
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        os.close(fd)
+got = "absent" if data is None else hashlib.sha256(data).hexdigest()
+if got != expect:
+    sys.exit("sameish: " + path + " changed since the plan was made; nothing written")
+lines = data.decode("utf-8", "replace").splitlines() if data else [HEADER]
+have = {ln.split()[0] for ln in lines if ln.strip() and not ln.lstrip().startswith("#")}
+added = [a for a in atoms if a not in have]
+lines += [a + " ~" + arch for a in added]
+tmp = d + "/.sameish.tmp"
+try:
+    os.unlink(tmp)
+except FileNotFoundError:
+    pass
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+try:
+    os.write(fd, ("\n".join(lines) + "\n").encode())
+    os.fsync(fd)
+finally:
+    os.close(fd)
+os.replace(tmp, path)
+print("sameish: accepted " + (", ".join(added) or "nothing new") + " (~" + arch + ") in " + path)
+""".replace("HEADER", repr(KEYWORDS_HEADER))
+
+
+def keywords_command(expect: str, arch: str, atoms: list[str]) -> list[str]:
+    """The argv for KEYWORDS_SCRIPT, after checking every argument."""
+    from .machine import SAFE_ATOM
+
+    if not SAFE_EXPECT.match(expect or "") or not SAFE_ARCH.match(arch or "") or not atoms \
+            or not all(isinstance(a, str) and SAFE_ATOM.match(a) for a in atoms):
+        raise ValueError("invalid keyword change")
+    return ["python3", "-I", "-c", KEYWORDS_SCRIPT, expect, arch, *atoms]

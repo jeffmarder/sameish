@@ -399,6 +399,16 @@ Each operation is ready, blocked (with the reason), needs review, or not possibl
 `apply` shows the same preview and asks you to type `yes`. Then, one machine at a
 time:
 
+- **Testing-branch packages (Gentoo):** a package found only in the testing branch gets its
+  own plan step first: "accept media-gfx/krita from Gentoo's testing branch (~amd64)". Apply
+  adds `media-gfx/krita ~amd64` to Sameish's own file,
+  `/etc/portage/package.accept_keywords/sameish` (it never edits yours), through a fixed
+  script run with sudo. The script checks its arguments again, refuses if the file changed
+  since the plan read it, never writes through a link, and replaces the file atomically
+  (Portage ignores the dot-named temporary file; checked in Portage's source). The previous
+  copy is kept in Sameish's backups. If `package.accept_keywords` is a single file rather
+  than a directory, the plan asks you to add the line yourself. Packages with no keyword for
+  the machine at all (live ebuilds) still need review.
 - **Packages:** installs are batched into one native command (`pacman -S --needed`
   / `dnf install` / `emerge --ask --noreplace`), run interactively so the package manager's own confirmation and
   sudo prompt appear. Remote commands run over `ssh -t`.
@@ -435,7 +445,9 @@ time:
 - Arch, conventional Fedora and Gentoo only. Other distributions (and rpm-ostree systems) get
   home discovery only.
 - Gentoo: packages are installed (`emerge --ask --noreplace`, which adds them to the world
-  set) but not yet removed or marked (the plan says so), and there's
+  set) but not yet removed or marked (the plan says so). Only the package you chose is accepted
+  from the testing branch: if it needs other testing-only packages, emerge stops and lists them.
+  There's
   no package history (`/var/log/emerge.log` is usually readable by the `portage` group only).
   OpenRC services aren't inspected.
 - Runs unprivileged: root-only files are reported as unknown.

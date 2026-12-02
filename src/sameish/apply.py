@@ -103,6 +103,12 @@ def _command(op: Op, machine: Machine) -> list[str]:
             raise ApplyError("no valid package names" if not names else "an invalid package name")
         if family not in PACKAGE_COMMAND_FAMILIES[op.kind]:
             raise ApplyError(f"no {op.kind} command for this distribution ({family or 'unknown'})")
+    if op.kind == "keywords-accept":
+        from .portagerepo import keywords_command
+        try:
+            return keywords_command(op.params.get("expect", ""), op.params.get("arch", ""), op.params.get("names", []))
+        except ValueError as exc:
+            raise ApplyError(str(exc)) from None
     if op.kind == "package-install":
         if family == "gentoo":
             # --noreplace: leave installed packages alone; without --oneshot emerge adds them to
@@ -149,6 +155,10 @@ def command_preview(op: Op) -> str:
     class _Fake:
         def home_path(self, rel: str) -> str:
             return "~/" + rel if rel else "~"
+    if op.kind == "keywords-accept":  # a fixed script: show what it does, not its source
+        arch = op.params.get("arch")
+        entries = ", ".join(f"{n} ~{arch}" for n in op.params.get("names", []) if isinstance(n, str))
+        return f"sudo (Sameish) add {entries} to /etc/portage/package.accept_keywords/sameish"
     try:
         cmd = _command(op, _Fake())  # type: ignore[arg-type]
     except ApplyError:
@@ -168,6 +178,21 @@ def apply_plan(plan: Plan, machines: dict[str, Machine], allow_removals: bool = 
         echo(f"\n== {host}")
         machine = machines[side]
         ops.sort(key=lambda o: KIND_ORDER.index(o.kind))
+        # Testing-branch entries first, in one write, so emerge sees them.
+        accepts = [o for o in ops if o.kind == "keywords-accept"]
+        if accepts:
+            merged = Op("(several)", side, "keywords-accept", "accept testing-branch packages", privileged=True,
+                        params={"expect": accepts[0].params.get("expect"), "arch": accepts[0].params.get("arch"),
+                                "names": sorted({n for o in accepts for n in o.params.get("names", [])})})
+            if len({(o.params.get("expect"), o.params.get("arch")) for o in accepts}) != 1:
+                outcomes.extend(Outcome(o, False, "inconsistent plan") for o in accepts)
+                return outcomes
+            backup = _backup_keywords(accepts[0].params.get("previous"), host)
+            if backup:
+                echo(f"  (previous package.accept_keywords/sameish saved to {backup})")
+            if not _run_command(merged, machine, echo, outcomes, accepts):
+                echo("Stopped at the first failure. Nothing after it was attempted.")
+                return outcomes
         # Package installs are batched into one command so the package manager resolves them together.
         installs = [o for o in ops if o.kind == "package-install"]
         if installs:
@@ -177,7 +202,7 @@ def apply_plan(plan: Plan, machines: dict[str, Machine], allow_removals: bool = 
             if not _run_command(merged, machine, echo, outcomes, installs):
                 return outcomes
         for op in ops:
-            if op.kind == "package-install":
+            if op.kind in ("package-install", "keywords-accept"):
                 continue
             if op.kind in ("file-write", "file-delete"):
                 ok = _apply_file(op, plan, machines, side, echo, outcomes)
@@ -195,13 +220,33 @@ def apply_plan(plan: Plan, machines: dict[str, Machine], allow_removals: bool = 
     return outcomes
 
 
+def _backup_keywords(previous: Any, host: str) -> str | None:
+    """Keep this side's copy of Sameish's package.accept_keywords file before it is replaced
+    (it was read at plan time; the write refuses if it changed since)."""
+    import os
+    from pathlib import Path
+
+    from .machine import _state_backups
+
+    if not isinstance(previous, str) or not previous:
+        return None
+    safe_host = "".join(c if c.isalnum() or c in "-_." else "_" for c in str(host))[:64] or "machine"
+    dest = _state_backups(Path.home()) / safe_host / "etc/portage/package.accept_keywords/sameish"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(previous)
+    return str(dest)
+
+
 def _run_command(op: Op, machine: Machine, echo, outcomes, members: list[Op]) -> bool:
     try:
         cmd = _command(op, machine)
     except ApplyError as exc:
         outcomes.extend(Outcome(m, False, str(exc)) for m in members)
         return False
-    echo(f"$ {'sudo ' if op.privileged else ''}{' '.join(cmd)}")
+    shown = command_preview(op) if op.kind == "keywords-accept" else f"{'sudo ' if op.privileged else ''}{' '.join(cmd)}"
+    echo(f"$ {shown}")
     rc = machine.run_interactive(cmd, op.privileged)
     ok = rc == 0
     outcomes.extend(Outcome(m, ok, "" if ok else f"exit status {rc}") for m in members)

@@ -130,18 +130,150 @@ def test_query_a_gentoo_machine_by_hand(root):
     assert out["results"][0]["name"] == "app-editors/helix"
 
 
-def test_testing_only_install_needs_review():
-    from sameish.plan import Plan, _resolve_packages
+class GentooBox:
+    """A live Gentoo machine for the plan: answers the keywords-file probe, records commands."""
+
+    def __init__(self, state=None, rc=0):
+        self.state = state if state is not None else {"form": "dir", "expect": "absent", "content": ""}
+        self.rc, self.ran = rc, []
+
+    def probe(self, requests, refresh_metadata=False):
+        assert [r["kind"] for r in requests] == ["keywords-file"]
+        return [self.state]
+
+    def run_interactive(self, argv, privileged):
+        self.ran.append((argv, privileged))
+        return self.rc
+
+
+def plan_with_testing(box, keywords="testing", left_box=None):
+    from sameish.compare import compare
+    from sameish.plan import build_plan
     from sameish.session import Item
 
-    item = Item(key="package:krita", area="package", title="krita", state="only-left", left={"chosen": "krita"},
-                right=None, view="planned", decision={"action": "use", "source": "a"},
-                detail={"availability": {"status": "same-name", "candidates": ["media-gfx/krita"],
-                                         "keywords": "testing", "arch": "amd64", "family": "gentoo"}})
-    plan = Plan({}, {})
-    _resolve_packages(plan, {"right": [(item, "left")]}, {}, {}, False)
-    (op,) = plan.ops
-    assert op.status == "needs-review" and "package.accept_keywords" in op.reason
+    left = {"schema": "x", "host": {"os": {"ID": "arch"}, "machine_key": "a", "hostname": "arch"}, "resources": []}
+    right = {"schema": "x", "host": {"os": {"ID": "gentoo"}, "machine_key": "g", "hostname": "gen"}, "resources": []}
+    items = [Item(key=f"package:{n}", area="package", title=n, state="only-left", left={"chosen": n}, right=None,
+                  view="planned", decision={"action": "use", "source": "a"},
+                  detail={"availability": {"status": "same-name", "candidates": [atom], "keywords": kw,
+                                           "arch": "amd64", "family": "gentoo"}})
+             for n, atom, kw in (("krita", "media-gfx/krita", keywords), ("gimp", "media-gfx/gimp", "stable"))]
+    return build_plan(compare(left, right), items, {}, {"left": left, "right": right},
+                      {"left": left_box or GentooBox(), "right": box})
+
+
+def test_testing_only_install_accepts_the_package_first():
+    from sameish.apply import command_preview
+
+    plan = plan_with_testing(GentooBox())
+    ops = [(o.kind, o.item, o.status) for o in plan.ops]
+    assert ops == [("keywords-accept", "package:krita", "ready"), ("package-install", "package:gimp", "ready"),
+                   ("package-install", "package:krita", "ready")]
+    accept = plan.ops[0]
+    assert accept.summary == "accept media-gfx/krita from Gentoo's testing branch (~amd64)"
+    assert accept.params["expect"] == "absent"
+    assert command_preview(accept) == "sudo (Sameish) add media-gfx/krita ~amd64 to /etc/portage/package.accept_keywords/sameish"
+
+
+def test_a_single_package_accept_keywords_file_is_left_to_you():
+    plan = plan_with_testing(GentooBox({"form": "file"}))
+    by = {(o.kind, o.item): o for o in plan.ops}
+    assert by[("keywords-accept", "package:krita")].status == "needs-review"
+    assert "add 'media-gfx/krita ~amd64' to it yourself" in by[("keywords-accept", "package:krita")].reason
+    assert by[("package-install", "package:krita")].status == "needs-review"
+    assert by[("package-install", "package:gimp")].status == "ready"
+
+
+def test_no_entry_is_written_for_an_install_that_wont_run():
+    class Snapshot(GentooBox):
+        writable = False
+
+    plan = plan_with_testing(Snapshot())
+    assert {o.status for o in plan.ops} == {"blocked"}
+
+
+def test_unkeyworded_packages_still_need_review():
+    plan = plan_with_testing(GentooBox(), keywords="none")
+    by = {(o.kind, o.item): o for o in plan.ops}
+    assert ("keywords-accept", "package:krita") not in by
+    assert by[("package-install", "package:krita")].status == "needs-review"
+
+
+def test_apply_writes_the_entry_before_emerge_and_keeps_a_backup(tmp_path, monkeypatch):
+    from sameish.apply import apply_plan
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    box = GentooBox({"form": "dir", "expect": "a" * 64, "content": "# mine\napp-misc/x ~amd64\n"})
+    plan = plan_with_testing(box)
+    outcomes = apply_plan(plan, {"left": GentooBox(), "right": box}, echo=lambda s: None)
+    assert all(o.ok for o in outcomes)
+    (accept, _), (emerge, _) = box.ran
+    assert accept[:3] == ["python3", "-I", "-c"] and accept[4:] == ["a" * 64, "amd64", "media-gfx/krita"]
+    assert emerge == ["emerge", "--ask", "--noreplace", "--", "media-gfx/gimp", "media-gfx/krita"]
+    (backup,) = (tmp_path / "state").rglob("package.accept_keywords/sameish")
+    assert backup.read_text() == "# mine\napp-misc/x ~amd64\n"
+
+
+def test_a_failed_entry_stops_before_emerge(tmp_path, monkeypatch):
+    from sameish.apply import apply_plan
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    box = GentooBox(rc=1)
+    outcomes = apply_plan(plan_with_testing(box), {"left": GentooBox(), "right": box}, echo=lambda s: None)
+    assert len(box.ran) == 1 and not any(o.ok for o in outcomes)
+
+
+def run_script(etc: Path, *args):
+    """The root script, pointed at a scratch /etc/portage (it never takes a path argument)."""
+    import subprocess
+    import sys
+
+    from sameish.portagerepo import KEYWORDS_SCRIPT
+
+    code = KEYWORDS_SCRIPT.replace('"/etc/portage"', repr(str(etc)))
+    assert code != KEYWORDS_SCRIPT
+    return subprocess.run([sys.executable, "-I", "-c", code, *args], capture_output=True, text=True)
+
+
+def test_the_root_script_appends_only_when_nothing_changed(tmp_path):
+    import hashlib
+
+    from sameish.portagerepo import keywords_file_state
+
+    etc = tmp_path / "root/etc/portage"
+    etc.mkdir(parents=True)
+    assert keywords_file_state(tmp_path / "root")["form"] == "missing-dir"
+    r = run_script(etc, "absent", "amd64", "media-gfx/krita")
+    assert r.returncode == 0, r.stderr
+    f = etc / "package.accept_keywords/sameish"
+    assert f.read_text().splitlines()[1:] == ["media-gfx/krita ~amd64"] and f.read_text().startswith("# Written by Sameish")
+    assert not list((etc / "package.accept_keywords").glob(".*"))  # no temporary file left behind
+    state = keywords_file_state(tmp_path / "root")
+    assert state["expect"] == hashlib.sha256(f.read_bytes()).hexdigest()
+    stale = run_script(etc, "absent", "amd64", "dev-games/godot")  # planned before the first write
+    assert stale.returncode != 0 and "changed since the plan" in stale.stderr
+    again = run_script(etc, state["expect"], "amd64", "media-gfx/krita", "dev-games/godot")
+    assert again.returncode == 0
+    assert f.read_text().splitlines()[1:] == ["media-gfx/krita ~amd64", "dev-games/godot ~amd64"]
+
+
+def test_the_root_script_never_writes_through_a_link_or_a_single_file(tmp_path):
+    from sameish.portagerepo import keywords_file_state
+
+    etc = tmp_path / "root/etc/portage"
+    (etc / "package.accept_keywords").mkdir(parents=True)
+    target = tmp_path / "elsewhere"
+    target.write_text("")
+    (etc / "package.accept_keywords/sameish").symlink_to(target)
+    assert keywords_file_state(tmp_path / "root")["form"] == "other"
+    assert run_script(etc, "absent", "amd64", "media-gfx/krita").returncode != 0
+    assert target.read_text() == ""
+    (etc / "package.accept_keywords/sameish").unlink()
+    (etc / "package.accept_keywords").rmdir()
+    (etc / "package.accept_keywords").write_text("app-misc/mine\n")
+    assert keywords_file_state(tmp_path / "root") == {"form": "file"}
+    assert run_script(etc, "absent", "amd64", "media-gfx/krita").returncode != 0
+    assert (etc / "package.accept_keywords").read_text() == "app-misc/mine\n"
 
 
 def test_fifo_or_symlink_in_a_repository_is_never_opened(root, tmp_path):

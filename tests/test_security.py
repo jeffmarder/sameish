@@ -420,3 +420,32 @@ def test_peer_folder_lists_are_held_to_this_machines_home_rules():
     by_id = {r["id"]: r for r in out["resources"]}
     assert by_id["~/.config/herdr"]["attrs"]["contents"] == {"config.toml": "sha256:a"}
     assert by_id["~/.config"]["attrs"]["contents"] == {"app.conf": "sha256:e"}
+
+
+def test_testing_branch_entries_take_only_checked_arguments():
+    """The keyword writer runs as root: every argument is checked here and again in the script."""
+    from sameish.portagerepo import KEYWORDS_SCRIPT, keywords_command
+
+    assert keywords_command("absent", "amd64", ["media-gfx/krita"])[4:] == ["absent", "amd64", "media-gfx/krita"]
+    for expect, arch, names in (("x", "amd64", ["a/b"]), ("absent\n", "amd64", ["a/b"]),
+                                ("absent", "amd64 **", ["a/b"]), ("absent", "~amd64", ["a/b"]),
+                                ("absent", "amd64\n", ["a/b"]), ("absent", "amd64", []),
+                                ("absent", "amd64", ["a/b c"]), ("absent", "amd64", ["--x/y"]),
+                                ("absent", "amd64", ["a/b\nc/d **"]), ("absent", "amd64", ["*/*"])):
+        with pytest.raises(ValueError):
+            keywords_command(expect, arch, names)
+    # The script's own checks: whole-string matches, and its only path is fixed.
+    assert "fullmatch" in KEYWORDS_SCRIPT and "sys.argv" in KEYWORDS_SCRIPT
+    assert KEYWORDS_SCRIPT.count('"/etc/portage"') == 1
+
+
+def test_a_peer_cant_make_a_keyword_write_ready_with_a_strange_answer():
+    from test_portagerepo import GentooBox, plan_with_testing
+
+    for answer in ({"form": "dir", "expect": "absent; rm -rf /", "content": ""},
+                   {"form": "dir", "expect": "absent", "content": "x" * 300_000},
+                   {"form": "symlink", "expect": "absent"}, {"form": "dir"}, "nonsense", None):
+        plan = plan_with_testing(GentooBox(answer if answer is not None else {}))
+        by = {(o.kind, o.item): o for o in plan.ops}
+        assert by[("keywords-accept", "package:krita")].status != "ready"
+        assert by[("package-install", "package:krita")].status != "ready"

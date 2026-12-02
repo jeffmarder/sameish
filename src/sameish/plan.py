@@ -25,7 +25,7 @@ DANGEROUS_UNITS = re.compile(
     r"cockpit.*|telnet.*|rsh.*|rlogin.*|vnc.*|x11vnc.*|xrdp.*)\.?(service|socket|target)?$")
 
 # A Stow exit comes after file writes and key patches: those were planned against the Stow source.
-KIND_ORDER = ["package-install", "package-mark", "flatpak-install", "file-write", "file-delete", "keys-patch",
+KIND_ORDER = ["keywords-accept", "package-install", "package-mark", "flatpak-install", "file-write", "file-delete", "keys-patch",
               "dconf-write", "stow-link", "stow-exit", "service-enable", "stow-unlink", "dconf-reset",
               "service-disable", "flatpak-remove", "package-remove"]
 
@@ -142,6 +142,7 @@ def build_plan(cmp, items: list[Item], decisions: dict[str, dict[str, Any]], inv
     _resolve_packages(plan, pkg_requests, inv, machines, refresh_metadata, equivalences)
     _block_read_only(plan, machines)
     _unsupported_package_managers(plan, inv)
+    _probe_keywords(plan, machines)
     _probe_units_and_stow(plan, machines)
     _probe_flatpak(plan, machines, refresh_metadata)
     _probe_unstow(plan, machines)
@@ -224,6 +225,48 @@ def _unsupported_package_managers(plan: Plan, inv) -> None:
                           "without a binary package on your binhost are compiled, which can take a long time.")
 
 
+def _probe_keywords(plan: Plan, machines) -> None:
+    """Read Sameish's package.accept_keywords file on each machine that needs an entry, so the
+    write can refuse if it changes before apply. An install that needs an entry is only as ready
+    as the entry."""
+    from .portagerepo import SAFE_ARCH, SAFE_EXPECT, KEYWORDS_LIMIT
+    from .machine import SAFE_ATOM
+
+    for side in ("left", "right"):
+        ops = [o for o in plan.ops if o.target == side and o.kind == "keywords-accept" and o.status == "ready"]
+        if not ops:
+            continue
+        try:
+            (state,) = machines[side].probe([{"kind": "keywords-file"}])
+        except Exception as exc:  # the machine couldn't answer: never ready
+            state = {"form": "other", "error": f"couldn't check: {exc}"}
+        state = state if isinstance(state, dict) else {"form": "other", "error": "unexpected answer"}
+        form, expect, content = state.get("form"), state.get("expect"), state.get("content", "")
+        for o in ops:
+            if form == "file":
+                o.status = "needs-review"
+                o.reason = ("/etc/portage/package.accept_keywords is a single file: add "
+                            f"'{o.params['names'][0]} ~{o.params.get('arch')}' to it yourself")
+            elif form not in ("dir", "missing-dir") or not isinstance(expect, str) or not SAFE_EXPECT.match(expect) \
+                    or not isinstance(content, str) or len(content) > KEYWORDS_LIMIT:
+                o.status, o.reason = "blocked", peer_text(state.get("error") or "unexpected answer about package.accept_keywords")
+            elif not SAFE_ARCH.match(str(o.params.get("arch") or "")) or not all(
+                    isinstance(n, str) and SAFE_ATOM.match(n) for n in o.params.get("names", [])):
+                o.status, o.reason = "blocked", "invalid package name or architecture"
+            else:
+                o.params["expect"], o.params["previous"] = expect, content
+    keyword_ops = {o.item: o for o in plan.ops if o.kind == "keywords-accept"}
+    for o in plan.ops:
+        k = keyword_ops.get(o.item)
+        if o.kind == "package-install" and o.params.get("needs_keywords") and o.status == "ready" and k \
+                and k.status != "ready":
+            o.status, o.reason = k.status, f"needs the testing-branch entry first: {k.reason}"
+    for o in plan.ops:  # and an entry is only worth writing for an install that will run
+        k = keyword_ops.get(o.item)
+        if o.kind == "package-install" and k is not None and k.status == "ready" and o.status != "ready":
+            k.status, k.reason = o.status, f"only written for the install, which isn't ready: {o.reason}"
+
+
 def _resolve_packages(plan: Plan, pkg_requests, inv, machines, refresh: bool, equivalences=None) -> None:
     from .availability import FAMILY_LABEL, enrich
 
@@ -248,7 +291,14 @@ def _resolve_packages(plan: Plan, pkg_requests, inv, machines, refresh: bool, eq
                 op.params["names"] = cands
                 if cands != [name]:
                     op.summary = f"install {', '.join(cands)} (as {name}: {'; '.join(av.get('evidence', []))})"
-                if av.get("keywords") in ("testing", "none", "unknown"):
+                if av.get("keywords") == "testing" and len(cands) == 1:
+                    # Accept this one package from the testing branch first, as its own visible step.
+                    op.params["needs_keywords"] = True
+                    plan.ops.append(Op(item.key, dest, "keywords-accept",
+                                       f"accept {cands[0]} from Gentoo's testing branch (~{av.get('arch')})",
+                                       privileged=True, params={"names": list(cands), "arch": av.get("arch"),
+                                                                "family": "gentoo"}))
+                elif av.get("keywords") in ("testing", "none", "unknown"):
                     from .portagerepo import keyword_note
                     op.status, op.reason = "needs-review", keyword_note(av) or "not keyworded for this machine"
             elif status in ("other-name", "possible"):
