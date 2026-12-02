@@ -169,6 +169,9 @@ def _block_read_only(plan: Plan, machines: dict[str, Machine]) -> None:
 
 def _plan_package(plan: Plan, item: Item, src: str, inv, pkg_requests) -> None:
     state = item.state
+    if state == "other-manager" or state.startswith("twice-on-"):
+        plan.notes.append(f"{item.title}: the same program installed differently; Sameish doesn't change that")
+        return
     m = re.match(r"(only|renamed-on|dependency-on|possible-on)-(left|right)$", state)
     if state == "chosen-both-renamed" or not m:
         plan.notes.append(f"{item.title}: chosen on both machines already; nothing to do")

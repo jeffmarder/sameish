@@ -365,6 +365,22 @@ def render_session(cmp, items, show_all: bool = False, width: int | None = None)
             else:
                 why = textwrap.shorten("; ".join(i.detail.get("evidence", [])), 60, placeholder=" …")
                 body.append(f"    {i.title} -> {' / '.join(i.detail['candidates'][:3])}  ({why}){mark(i)}")
+    via = {"package": "package", "flatpak": "Flatpak", "bin": "~/.local/bin"}
+    differently = [i for i in pk if i.state == "other-manager"]
+    if differently:
+        body.append(f"  Same program, installed differently ({len(differently)}):")
+        for i in differently:
+            lv, rv = i.left or {}, i.right or {}
+            body.append(f"    {i.title}: {via.get(lv.get('kind'), '?')} on the left, "
+                        f"{via.get(rv.get('kind'), '?')} on the right{mark(i)}")
+    twice = [i for i in pk if i.state.startswith("twice-on-")]
+    if twice:
+        body.append(f"  Installed more than one way on one machine ({len(twice)}):")
+        for i in twice:
+            side = "left" if i.state.endswith("left") else "right"
+            refs = ((i.left if side == "left" else i.right) or {}).get("installs", [])
+            body.append(f"    {i.title} on the {side}: " + " + ".join(
+                f"{via.get(r.get('kind'), '?')} {r.get('label')}" for r in refs) + mark(i))
     possible = [i for i in pk if i.state.startswith("possible-on-")]
     if possible:
         body.append(f"  Possibly the same software, weak evidence ({len(possible)}):")

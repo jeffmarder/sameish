@@ -328,11 +328,16 @@ class Comparison:
     dconf_only_right: list[str] = field(default_factory=list)
     dconf_same: int = 0
     dconf_fps: dict[str, tuple[str | None, str | None]] = field(default_factory=dict)
+    # The same program through different package managers (sameprogram.py): across the two
+    # machines, and on each machine by itself.
+    program_links: list[dict[str, Any]] = field(default_factory=list)
+    installed_twice_left: list[dict[str, Any]] = field(default_factory=list)
+    installed_twice_right: list[dict[str, Any]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "schema": "sameish.comparison/3",  # /1: Flatpak apps; /2: programs; /3: dconf
+            "schema": "sameish.comparison/4",  # /1: Flatpak apps; /2: programs; /3: dconf; /4: installed differently
             "left": self.left,
             "right": self.right,
             "home": {
@@ -354,6 +359,8 @@ class Comparison:
                         "only_right": self.flatpak_only_right},
             "dconf": {"differing": [d.__dict__ for d in self.dconf_differing], "only_left": self.dconf_only_left,
                       "only_right": self.dconf_only_right, "same": self.dconf_same},
+            "installed_differently": self.program_links,
+            "installed_twice": {"left": self.installed_twice_left, "right": self.installed_twice_right},
             "notes": self.notes,
         }
 
@@ -515,8 +522,23 @@ def compare(left: dict[str, Any], right: dict[str, Any], equivalences=None) -> C
         _compare_dconf(cmp, left, right)
     else:
         cmp.notes.append("GSettings (dconf) not compared: not inventoried on both machines")
+    _compare_installs(cmp, left, right, both)
     cmp.notes.append("home settings are compared by content fingerprint; values are not shown")
     return cmp
+
+
+def _compare_installs(cmp: Comparison, left: dict[str, Any], right: dict[str, Any], both: set[str]) -> None:
+    """The same program through different package managers, across and within the machines."""
+    from .sameprogram import cross_links, installed_twice
+
+    if "packages" not in both:
+        return
+    only = {"left": {"package": {m.name for m in cmp.package_matches_left if m.status == "missing"},
+                     "flatpak": set(cmp.flatpak_only_left), "bin": set(cmp.programs_only_left)},
+            "right": {"package": {m.name for m in cmp.package_matches_right if m.status == "missing"},
+                      "flatpak": set(cmp.flatpak_only_right), "bin": set(cmp.programs_only_right)}}
+    cmp.program_links = cross_links(left, right, only)
+    cmp.installed_twice_left, cmp.installed_twice_right = installed_twice(left), installed_twice(right)
 
 
 def stow_info(r: dict[str, Any] | None, link_packages: dict[str, str] | None = None) -> dict[str, Any] | None:

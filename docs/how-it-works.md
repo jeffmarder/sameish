@@ -47,6 +47,17 @@ Your normal OpenSSH config applies; agent forwarding is off.
   (`helix` = `app-editors/helix`). It is only a possible match in Gentoo's library
   categories (`dev-python/black` is Arch's `python-black`) or when several categories
   have the name; system user and group packages (`acct-user/dnsmasq`) never match.
+- **The same program, installed differently**: Steam is Steam whether it's a distribution
+  package or a Flatpak. A package on one machine and a Flatpak or a `~/.local/bin` program
+  on the other become one item, "Same program, installed differently", which counts as
+  same-ish and plans nothing. Evidence: the package ships the Flatpak's desktop app ID, the
+  package provides the program's command, or the names are the same apart from case,
+  spaces and packaging suffixes (`Steam` = `steam`, `Mission Center` = `mission-center`).
+  A partly shared name (`Heroic` / `heroic-games-launcher-bin`) is only a hint on the two
+  separate items. A program one machine has more than one way (a package and a Flatpak, or
+  a package and a `~/.local/bin` program) is listed as "Installed more than one way": worth
+  knowing, never changed, and not counted as a difference between the machines. Homebrew,
+  cargo, pipx and similar aren't inventoried yet.
 
 ## What `inspect` does
 

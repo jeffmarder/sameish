@@ -31,6 +31,8 @@ MAX_DIARY = 1000  # events returned, newest first
 def area_of_key(key: str) -> str | None:
     """The review area an item key belongs to (as the UI lists it)."""
     prefix, _, rest = key.partition(":")
+    if prefix == "same":
+        return "package"  # the same program installed differently: counted with packages
     if prefix == "home":
         if rest.startswith(LOCAL_BIN):
             return "bin"
@@ -43,7 +45,8 @@ def area_of_key(key: str) -> str | None:
 def equivalent(item: Item) -> bool:
     """The same software on both machines, just packaged or chosen differently."""
     s = item.state
-    return item.area == "package" and (s == "chosen-both-renamed" or s.startswith(("renamed-on-", "dependency-on-")))
+    return item.area == "package" and (s in ("chosen-both-renamed", "other-manager")
+                                       or s.startswith(("renamed-on-", "dependency-on-")))
 
 
 def category(item: Item) -> str:

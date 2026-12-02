@@ -70,6 +70,22 @@ const VIEWS = [
   ["accepted", "Kept different"], ["ignored", "Ignored"], ["any", "All items"],
 ];
 
+// The same program through different package managers: nothing to apply, only worth knowing.
+function installedDifferently(item) {
+  return item.state === "other-manager" || item.state.startsWith("twice-on-");
+}
+
+// Programs installed by hand, and programs installed differently, get no "use" buttons.
+function noUse(item) {
+  return item.area === "bin" || installedDifferently(item);
+}
+
+const INSTALL_KIND = { package: "distribution package", flatpak: "Flatpak", bin: "program in ~/.local/bin" };
+
+function installText(r) {
+  return r.kind === "flatpak" ? `the Flatpak ${r.label} (${r.id})` : r.kind === "bin" ? r.label : `the package ${r.label}`;
+}
+
 function sideOf(item) {
   const m = item.state.match(/(left|right)$/);
   return m ? m[1] : null;
@@ -116,6 +132,8 @@ function groupInfo(item) {
   if (item.area === "package") {
     if (s.startsWith("only-")) return packageGroup(item);
     if (s.startsWith("renamed-on-") || s === "chosen-both-renamed") return ["Same software, different names", 4];
+    if (s === "other-manager") return ["Same program, installed differently", 4.5];
+    if (s.startsWith("twice-on-")) return [`Installed more than one way on ${sideName(side)}`, 8];
     if (s.startsWith("possible-on-")) return ["Possibly the same software", 5];
     if (s.startsWith("dependency-on-")) return ["Installed on both, chosen on one", 9];
   }
@@ -160,9 +178,18 @@ function flatpakWhere(e) {
 }
 
 function metaLine(item) {
+  const base = metaLineBase(item);
+  const maybe = ((item.detail || {}).maybe_also || [])[0];
+  if (!maybe || !item.state.startsWith("only-")) return base;
+  return (base ? base + " · " : "") + `maybe the ${INSTALL_KIND[maybe.kind]} ${maybe.label} on ${sideName(maybe.side)}`;
+}
+
+function metaLineBase(item) {
   const d = item.detail || {};
   if (item.area === "package") {
     if (item.state === "chosen-both-renamed") return "chosen on both machines";
+    if (item.state === "other-manager") return `${INSTALL_KIND[item.left.kind]} · ${INSTALL_KIND[item.right.kind]}`;
+    if (item.state.startsWith("twice-on-")) return item[sideOf(item)].installs.map((r) => INSTALL_KIND[r.kind]).join(" + ");
     if (item.state.startsWith("only-")) {
       const av = d.availability || {};
       const r = reconcilability(item);
@@ -517,6 +544,12 @@ function statement(item) {
     case s.startsWith("renamed-on-"):
       return `Chosen on ${sideName(other(side))}; ${sideName(side)} has the same software as ${d.candidates.join(", ")}.`;
     case s === "chosen-both-renamed": return `Chosen on both machines under each distribution's own package name.`;
+    case s === "other-manager":
+      return `${L()} has ${installText(item.left)}; ${R()} has ${installText(item.right)}. ` +
+        `The same program, installed differently: same-ish, nothing needs to change.`;
+    case s.startsWith("twice-on-"):
+      return `${sideName(side)} has this program more than one way: ${item[side].installs.map(installText).join(" and ")}. ` +
+        `That can be on purpose; Sameish won't change it.`;
     case s.startsWith("possible-on-"):
       return `Chosen on ${sideName(other(side))}; ${sideName(side)} has ${d.candidates.join(", ")}, which may or may not be the same software.`;
     case s.startsWith("dependency-on-"):
@@ -579,15 +612,16 @@ function renderDetail(item, detail) {
     ...stowBanners(item),
     h("div", { class: "actions" },
       // Programs installed by hand can't be copied or removed by Sameish: no "use" buttons.
-      item.area === "bin" ? null : h("button", { class: "use-left" + (on("use", "left") ? " on" : "") + (suggestedSide(item) === "left" ? " suggested" : ""),
+      noUse(item) ? null : h("button", { class: "use-left" + (on("use", "left") ? " on" : "") + (suggestedSide(item) === "left" ? " suggested" : ""),
         disabled: blockedUse("left") && !on("use", "left"), title: blockedUse("left") ? READ_ONLY_NOTE : null,
         onclick: () => decide([item.key], "use", "left") },
         h("span", { class: "dot left" }), " ", labels.left),
-      item.area === "bin" ? null : h("button", { class: "use-right" + (on("use", "right") ? " on" : "") + (suggestedSide(item) === "right" ? " suggested" : ""),
+      noUse(item) ? null : h("button", { class: "use-right" + (on("use", "right") ? " on" : "") + (suggestedSide(item) === "right" ? " suggested" : ""),
         disabled: blockedUse("right") && !on("use", "right"), title: blockedUse("right") ? READ_ONLY_NOTE : null,
         onclick: () => decide([item.key], "use", "right") },
         h("span", { class: "dot right" }), " ", labels.right),
-      h("button", { class: on("different") ? "on" : "", onclick: () => decide([item.key], "different") }, "Keep different"),
+      h("button", { class: on("different") ? "on" : "", onclick: () => decide([item.key], "different") },
+        installedDifferently(item) ? "Fine as is" : "Keep different"),
       h("button", { class: on("ignore") ? "on" : "", onclick: () => decide([item.key], "ignore") }, "Ignore"),
       d ? h("button", { class: "ghost", onclick: () => decide([item.key], "clear") }, "Clear decision") : null),
     h("div", { class: "decided" }, decidedText(item)),
@@ -595,8 +629,9 @@ function renderDetail(item, detail) {
   if (detail === null) parts.push(h("div", { class: "spinner" }, "Looking closer…"));
   else if (detail.error) parts.push(h("div", { class: "errors" }, detail.error));
   else if (item.area === "home" || item.area === "dconf") parts.push(...homeDetail(item, detail));
-  else if (item.area === "package") parts.push(packageDetail(item, detail));
-  else if (item.area === "flatpak") parts.push(flatpakDetail(item));
+  else if (installedDifferently(item)) parts.push(installsDetail(item));
+  else if (item.area === "package") parts.push(packageDetail(item, detail), maybeCard(item));
+  else if (item.area === "flatpak") parts.push(flatpakDetail(item), maybeCard(item));
   else if (item.area === "stow") parts.push(h("div", { class: "stowexit" }, unstowControl(sideOf(item), item.title)));
   else if (item.area === "bin") parts.push(h("div", { class: "card" }, h("header", {}, "Installed by hand"),
     h("div", { class: "body" }, h("ul", { class: "evidence" },
@@ -766,6 +801,31 @@ function packageDetail(item, detail) {
   if (ev.length) wrap.append(h("div", { class: "card" }, h("header", {}, "Why these match"),
     h("div", { class: "body" }, h("ul", { class: "evidence" }, ev.map((e) => h("li", {}, e))))));
   return wrap;
+}
+
+// A partly shared name with something installed another way: a hint, never a pairing.
+function maybeCard(item) {
+  const m = item.detail.maybe_also || [];
+  if (!m.length) return null;
+  return h("div", { class: "card" }, h("header", {}, "Maybe installed another way"), h("div", { class: "body" },
+    h("ul", { class: "evidence" }, m.map((x) => h("li", {}, `${sideName(x.side)} has ${installText(x)}: ${x.evidence.join("; ")}. ` +
+      "If it's the same program, “Keep different” records that it's fine as is.")))));
+}
+
+function installsDetail(item) {
+  const col = (side) => {
+    const v = item[side];
+    const refs = !v ? [] : v.installs || [v];
+    const box = h("div", { class: `pkg ${side}` }, h("h3", {}, h("span", { class: `dot ${side}` }), " ", sideName(side)));
+    if (!refs.length) box.append(h("div", { class: "none" }, "Not installed this way"));
+    for (const r of refs) box.append(h("div", { class: "name" }, r.label), h("dl", {}, h("dt", {}, "as"), h("dd", {}, INSTALL_KIND[r.kind]),
+      r.kind === "flatpak" ? h("dt", {}, "app ID") : null, r.kind === "flatpak" ? h("dd", {}, r.id) : null));
+    return box;
+  };
+  return h("div", {}, h("div", { class: "pkgs" }, col("left"), col("right")),
+    h("div", { class: "card" }, h("header", {}, "Why Sameish thinks it's one program"), h("div", { class: "body" },
+      h("ul", { class: "evidence" }, ...(item.detail.evidence || []).map((e) => h("li", {}, e)),
+        h("li", {}, "Updates, settings and sandboxing can differ between the two ways of installing it.")))));
 }
 
 function flatpakDetail(item) {
@@ -938,8 +998,8 @@ document.addEventListener("keydown", (e) => {
     case "k": case "ArrowUp": e.preventDefault(); go(idx < 0 ? 0 : -1); break;
     case "/": e.preventDefault(); $("search").focus(); break;
     case "x": if (cur) { S.checked.has(cur.key) ? S.checked.delete(cur.key) : S.checked.add(cur.key); renderList(); } break;
-    case "1": if (cur && !blockedUse("left")) decideAndAdvance(cur, "use", "left"); break;
-    case "2": if (cur && !blockedUse("right")) decideAndAdvance(cur, "use", "right"); break;
+    case "1": if (cur && !noUse(cur) && !blockedUse("left")) decideAndAdvance(cur, "use", "left"); break;
+    case "2": if (cur && !noUse(cur) && !blockedUse("right")) decideAndAdvance(cur, "use", "right"); break;
     case "d": if (cur) decideAndAdvance(cur, "different"); break;
     case "i": if (cur) decideAndAdvance(cur, "ignore"); break;
     case "s": if (cur && suggestedSide(cur)) decideAndAdvance(cur, "use", suggestedSide(cur)); break;

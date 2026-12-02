@@ -80,7 +80,9 @@ reconciled: it's specific to one distribution (paru, reflector, rpmconf) or the 
 distribution doesn't package it. When metadata can't tell (`vulkan-radeon` vs
 `mesa-vulkan-drivers`), you confirm the counterpart once and Sameish remembers it.
 Flatpak apps are simpler: an app ID is the same everywhere, so Sameish only checks that the
-other machine has a remote with the same URL that offers it.
+other machine has a remote with the same URL that offers it. And Steam is Steam whether it's
+a distribution package on one machine and a Flatpak on the other: that's shown as the same
+program, installed differently, not as two differences.
 
 ![fd on Arch is installable as fd-find on Fedora](docs/screenshots/package.png)
 

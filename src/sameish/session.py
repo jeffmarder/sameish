@@ -166,7 +166,44 @@ def build_items(cmp: Comparison) -> list[Item]:
                 detail={"candidates": m.candidates, "evidence": m.evidence, "confirmed": m.confirmed},
                 fingerprint=by_machine(lv, rv),
             ))
+    _installed_differently(items, cmp, mk)
     return sorted(items, key=lambda i: (i.area, i.key))
+
+
+ITEM_KEY_OF_REF = {"package": "package:{}", "flatpak": "flatpak:{}", "bin": "bin:{}"}
+
+
+def _installed_differently(items: list[Item], cmp: Comparison, mk: dict[str, str]) -> None:
+    """Fold "only on left" + "only on right" into one item when both are the same program through
+    different package managers; add hints for possible ones; list programs installed twice."""
+    by_key = {i.key: i for i in items}
+    for link in cmp.program_links:
+        lref, rref = link["left"], link["right"]
+        lkey, rkey = (ITEM_KEY_OF_REF[r["kind"]].format(r["id"]) for r in (lref, rref))
+        if link["strength"] == "same":
+            for k in (lkey, rkey):
+                if k in by_key:
+                    items.remove(by_key.pop(k))
+            label = lref["label"] if lref["kind"] == "flatpak" else rref["label"] if rref["kind"] == "flatpak" else lref["label"]
+            items.append(Item(
+                key=f"same:{lref['kind']}:{lref['id']}|{rref['kind']}:{rref['id']}", area="package", title=label,
+                state="other-manager", left=dict(lref), right=dict(rref), detail={"evidence": link["evidence"]},
+                fingerprint=_fp({mk["left"]: lref, mk["right"]: rref}),
+            ))
+        else:
+            for k, theirs, oside in ((lkey, rref, "right"), (rkey, lref, "left")):
+                if k in by_key and by_key[k].state.startswith("only-"):
+                    by_key[k].detail.setdefault("maybe_also", []).append(
+                        {"side": oside, **theirs, "evidence": link["evidence"]})
+    for side, found in (("left", cmp.installed_twice_left), ("right", cmp.installed_twice_right)):
+        for t in found:
+            refs = t["installs"]
+            items.append(Item(
+                key=f"twice:{mk[side]}:" + "|".join(f"{r['kind']}:{r['id']}" for r in refs), area="package",
+                title=t["label"], state=f"twice-on-{side}",
+                left={"installs": refs} if side == "left" else None, right={"installs": refs} if side == "right" else None,
+                detail={"evidence": t["evidence"]}, fingerprint=_fp("twice", mk[side], refs),
+            ))
 
 
 # --- state -----------------------------------------------------------------------------
