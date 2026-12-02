@@ -77,6 +77,6 @@ def _valid(r: Any) -> bool:
 
 
 def family_of(inv: dict[str, Any]) -> str:
-    os_info = (inv.get("host") or {}).get("os") or {}
-    ids = {os_info.get("ID", "")} | set((os_info.get("ID_LIKE") or "").split())
-    return "arch" if "arch" in ids else "fedora" if ids & {"fedora", "rhel", "centos"} else "other"
+    from .osinfo import family
+
+    return family((inv.get("host") or {}).get("os"))

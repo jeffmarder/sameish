@@ -461,3 +461,32 @@ def test_a_file_missing_from_an_incompletely_read_folder_is_never_deleted_elsewh
     assert (op.kind, op.status) == ("file-delete", "unsupported") and "isn't known to be missing" in op.reason
     apply_plan(plan, machines, allow_removals=True, echo=lambda s: None)
     assert (world["right"][1] / ".config/herdr/extra.toml").exists()
+
+
+def test_package_removal_and_marking_use_the_target_machines_package_manager(world):
+    """Remove and mark ops once carried no family, and apply fell through to dnf on any machine."""
+    from sameish.session import Item
+
+    cmp, _items, _store, inv, _ = session(world)
+    inv["left"]["host"]["os"] = {"ID": "arch"}
+    inv["right"]["host"]["os"] = {"ID": "fedora"}
+    mk = {"left": cmp.left["machine_key"], "right": cmp.right["machine_key"]}
+    remove = Item(key="package:fzf", area="package", title="fzf", state="only-left", left={"chosen": "fzf"},
+                  right=None, view="planned", decision={"action": "use", "source": mk["right"]})
+    mark = Item(key="package:git", area="package", title="git", state="dependency-on-right",
+                left={"chosen": "git"}, right={"installed": ["git"]}, view="planned",
+                detail={"candidates": ["git"]}, decision={"action": "use", "source": mk["left"]})
+    plan = build_plan(cmp, [remove, mark], {}, inv, {})
+    ops = {o.kind: o for o in plan.ops}
+    assert command_preview(ops["package-remove"]) == "sudo pacman -Rs -- fzf"
+    assert command_preview(ops["package-mark"]) == "sudo dnf mark user -- git"
+
+
+def test_package_commands_refuse_a_distribution_they_dont_know():
+    from sameish.apply import ApplyError, _command
+
+    for kind in ("package-install", "package-remove", "package-mark"):
+        for family in (None, "other", "gentoo"):
+            params = {"names": ["fzf"], "reason": "explicit"} | ({"family": family} if family else {})
+            with pytest.raises(ApplyError):
+                _command(Op("", "right", kind, "", privileged=True, params=params), None)

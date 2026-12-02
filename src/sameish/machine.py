@@ -25,7 +25,8 @@ from .content import ContentError, _allowed
 from .transport import SSH_HARDENING
 from .homescan import DIGEST_SIZE_LIMIT, HOME_RULES
 from .model import Classification
-from .osinfo import is_arch_like, is_fedora_like, read_os_release
+from .osinfo import family as os_family
+from .osinfo import read_os_release
 from .rules import classify
 from .runner import LocalRunner, Runner
 
@@ -215,7 +216,7 @@ def probe(requests: list[dict[str, Any]], home: Path, root: Path = Path("/"),
     """Read-only questions about this machine, answered in order."""
     runner = runner or LocalRunner()
     osr = read_os_release(root) or {}
-    family = "arch" if is_arch_like(osr) else "fedora" if is_fedora_like(osr) else "other"
+    family = os_family(osr)
     out = []
     for req in requests:
         kind = req.get("kind")

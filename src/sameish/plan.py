@@ -65,6 +65,12 @@ class Plan:
                 "ops": [o.to_dict() for o in self.ops], "notes": self.notes}
 
 
+def _family(inv: dict[str, Any]) -> str:
+    from .equivalence import family_of
+
+    return family_of(inv)
+
+
 def other(side: str) -> str:
     return "right" if side == "left" else "left"
 
@@ -176,19 +182,20 @@ def _plan_package(plan: Plan, item: Item, src: str, inv, pkg_requests) -> None:
         else:
             name = (item.left if has == "left" else item.right or {}).get("chosen", item.title)
             plan.ops.append(Op(item.key, has, "package-remove", f"remove {name}", privileged=True,
-                               destructive=True, params={"names": [name]}))
+                               destructive=True, params={"names": [name], "family": _family(inv[has])}))
         return
     # Software present on both; only the install reason differs.
     chosen_side = other(side)
     if src == chosen_side:
         cands = item.detail.get("candidates", [])
         op = Op(item.key, side, "package-mark", f"mark {', '.join(cands)} as chosen", privileged=True,
-                params={"names": cands, "reason": "explicit"})
+                params={"names": cands, "reason": "explicit", "family": _family(inv[side])})
         plan.ops.append(op)
     else:
         name = (item.left if chosen_side == "left" else item.right or {}).get("chosen", item.title)
         plan.ops.append(Op(item.key, chosen_side, "package-mark", f"mark {name} as a dependency",
-                           privileged=True, params={"names": [name], "reason": "dependency"}))
+                           privileged=True, params={"names": [name], "reason": "dependency",
+                                                    "family": _family(inv[chosen_side])}))
 
 
 def _resolve_packages(plan: Plan, pkg_requests, inv, machines, refresh: bool, equivalences=None) -> None:

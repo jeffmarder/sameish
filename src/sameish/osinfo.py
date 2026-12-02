@@ -30,6 +30,13 @@ def read_os_release(root: Path) -> dict[str, str] | None:
     return None
 
 
+def family(os_release: dict[str, str] | None) -> str:
+    """The package family a machine belongs to: "arch", "fedora", or "other"."""
+    if not os_release:
+        return "other"
+    return "arch" if is_arch_like(os_release) else "fedora" if is_fedora_like(os_release) else "other"
+
+
 def is_arch_like(os_release: dict[str, str]) -> bool:
     ids = {os_release.get("ID", "")} | set(os_release.get("ID_LIKE", "").split())
     return "arch" in ids

@@ -101,9 +101,9 @@ def enrich(items: list[Item], inv: dict[str, dict[str, Any]], machines: dict[str
 
 
 def _family(inv: dict[str, Any]) -> str:
-    os_info = (inv.get("host") or {}).get("os") or {}
-    ids = {os_info.get("ID", "")} | set((os_info.get("ID_LIKE") or "").split())
-    return "arch" if "arch" in ids else "fedora" if ids & {"fedora", "rhel", "centos"} else "other"
+    from .equivalence import family_of
+
+    return family_of(inv)
 
 
 def strongly_specific(item: Item) -> bool:

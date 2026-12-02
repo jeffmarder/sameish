@@ -390,14 +390,13 @@ class SnapshotMachine(Machine):
         return self._home
 
     def probe(self, requests, refresh_metadata=False):
-        from .osinfo import is_arch_like, is_fedora_like
+        from .osinfo import family
 
         out = []
         for req in requests:
             kind = req.get("kind") if isinstance(req, dict) else None
             if kind == "os":
-                fam = "arch" if is_arch_like(self.os) else "fedora" if is_fedora_like(self.os) else "other"
-                out.append({"family": fam, "id": self.os.get("ID"), "tools": {}})
+                out.append({"family": family(self.os), "id": self.os.get("ID"), "tools": {}})
             elif kind == "dconf-read":
                 values = self.snap["dconf"].get(req.get("path"))
                 out.append({"ok": True, "values": values} if values is not None

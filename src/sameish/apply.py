@@ -97,6 +97,8 @@ def _command(op: Op, machine: Machine) -> list[str]:
     names = [n for n in op.params.get("names", []) if SAFE_NAME.match(n)]
     if op.kind in ("package-install", "package-remove", "package-mark") and not names:
         raise ApplyError("no valid package names")
+    if op.kind in ("package-install", "package-remove", "package-mark") and family not in ("arch", "fedora"):
+        raise ApplyError(f"no package commands for this distribution ({family or 'unknown'})")
     if op.kind == "package-install":
         return ["pacman", "-S", "--needed", "--", *names] if family == "arch" else ["dnf", "install", "--", *names]
     if op.kind == "package-remove":
