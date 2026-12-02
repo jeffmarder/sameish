@@ -387,3 +387,19 @@ def test_peer_repository_notes_are_capped_strings():
            "right": {"host": {"os": {"ID": "gentoo"}}, "resources": []}}
     notes = enrich([item], inv, {"left": None, "right": Hostile()})
     assert all(isinstance(n, str) and len(n) <= 300 for n in notes) and len(notes) <= 10
+
+
+def test_package_names_from_a_peer_cant_become_emerge_options():
+    """Candidates come back from the machine that was searched; emerge only ever gets atoms."""
+    from sameish.apply import ApplyError, _command
+    from sameish.plan import Op
+
+    ok = Op("", "right", "package-install", "", privileged=True,
+            params={"family": "gentoo", "names": ["media-gfx/gimp", "kde-apps/filelight"]})
+    assert _command(ok, None) == ["emerge", "--ask", "--noreplace", "--", "media-gfx/gimp", "kde-apps/filelight"]
+    for bad in ("--root=/tmp/x", "-C", "gimp", "media-gfx/gimp\n", "@world", "a/b c", "../x/y", "media-gfx/-x",
+                "=media-gfx/gimp-3", "media-gfx/gimp::evil"):
+        op = Op("", "right", "package-install", "", privileged=True,
+                params={"family": "gentoo", "names": ["media-gfx/gimp", bad]})
+        with pytest.raises(ApplyError):  # one bad name refuses the whole command, never drops it
+            _command(op, None)

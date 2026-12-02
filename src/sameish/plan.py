@@ -199,19 +199,29 @@ def _plan_package(plan: Plan, item: Item, src: str, inv, pkg_requests) -> None:
                                                     "family": _family(inv[chosen_side])}))
 
 
-PACKAGE_COMMAND_FAMILIES = {"arch", "fedora"}  # apply._command has commands for these only
+# apply._command has commands for these only. Gentoo removal (deselect, then depclean) and
+# marking still need a design.
+PACKAGE_COMMAND_FAMILIES = {"package-install": {"arch", "fedora", "gentoo"},
+                            "package-remove": {"arch", "fedora"}, "package-mark": {"arch", "fedora"}}
+_VERB = {"package-install": "install", "package-remove": "remove", "package-mark": "mark"}
 
 
 def _unsupported_package_managers(plan: Plan, inv) -> None:
     """Package ops on a machine whose package manager Sameish can't drive are never ready."""
     from .availability import FAMILY_LABEL
 
+    gentoo_installs = False
     for op in plan.ops:
-        if op.kind in ("package-install", "package-remove", "package-mark") and op.status != "unsupported":
+        if op.kind in PACKAGE_COMMAND_FAMILIES and op.status != "unsupported":
             fam = op.params.get("family") or _family(inv[op.target])  # the live probe's answer first
-            if fam not in PACKAGE_COMMAND_FAMILIES:
+            if fam not in PACKAGE_COMMAND_FAMILIES[op.kind]:
                 op.status = "unsupported"
-                op.reason = f"Sameish can't install, remove or mark packages on {FAMILY_LABEL.get(fam, 'this distribution')} yet"
+                op.reason = f"Sameish can't {_VERB[op.kind]} packages on {FAMILY_LABEL.get(fam, 'this distribution')} yet"
+            elif fam == "gentoo" and op.kind == "package-install" and op.status == "ready":
+                gentoo_installs = True
+    if gentoo_installs:
+        plan.notes.append("Gentoo: emerge shows what it will build and asks before starting. Packages "
+                          "without a binary package on your binhost are compiled, which can take a long time.")
 
 
 def _resolve_packages(plan: Plan, pkg_requests, inv, machines, refresh: bool, equivalences=None) -> None:

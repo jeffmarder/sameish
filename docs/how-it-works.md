@@ -397,7 +397,7 @@ Each operation is ready, blocked (with the reason), needs review, or not possibl
 time:
 
 - **Packages:** installs are batched into one native command (`pacman -S --needed`
-  / `dnf install`), run interactively so the package manager's own confirmation and
+  / `dnf install` / `emerge --ask --noreplace`), run interactively so the package manager's own confirmation and
   sudo prompt appear. Remote commands run over `ssh -t`.
 - **Flatpak apps:** `flatpak install --user|--system -- REMOTE APP//BRANCH`, one
   app at a time, interactively, so flatpak's own confirmation appears. It brings the
@@ -431,8 +431,8 @@ time:
 
 - Arch, conventional Fedora and Gentoo only. Other distributions (and rpm-ostree systems) get
   home discovery only.
-- Gentoo: inventory and comparison only so far. Nothing is installed, removed or marked
-  there yet (the plan says so; it does say whether the package is in its repositories), and there's
+- Gentoo: packages are installed (`emerge --ask --noreplace`, which adds them to the world
+  set) but not yet removed or marked (the plan says so), and there's
   no package history (`/var/log/emerge.log` is usually readable by the `portage` group only).
   OpenRC services aren't inspected.
 - Runs unprivileged: root-only files are reported as unknown.

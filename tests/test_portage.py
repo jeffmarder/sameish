@@ -166,7 +166,8 @@ def test_catalogs_rewritten_by_other_packages_are_not_yours(tmp_path):
     assert (cfg.status, cfg.classification) == ("modified", C.GENERATED)
 
 
-def test_package_changes_on_gentoo_are_never_ready(tmp_path):
+def test_installs_on_gentoo_use_emerge_and_removals_wait(tmp_path):
+    from sameish.apply import command_preview
     from sameish.compare import compare
     from sameish.plan import build_plan
     from sameish.session import Item
@@ -176,10 +177,17 @@ def test_package_changes_on_gentoo_are_never_ready(tmp_path):
     cmp = compare(left, right)
     install = Item(key="package:fzf", area="package", title="fzf", state="only-left", left={"chosen": "fzf"},
                    right=None, view="planned", decision={"action": "use", "source": "a"},
-                   detail={"availability": {"status": "same-name", "candidates": ["app-shells/fzf"]}})
+                   detail={"availability": {"status": "same-name", "candidates": ["app-shells/fzf"],
+                                            "family": "gentoo", "keywords": "stable"}})
     remove = Item(key="package:app-misc/screen", area="package", title="app-misc/screen", state="only-right",
                   left=None, right={"chosen": "app-misc/screen"}, view="planned", decision={"action": "use", "source": "a"})
-    plan = build_plan(cmp, [install, remove], {}, {"left": left, "right": right}, {})
+
+    class Live:  # a live machine; nothing in these ops probes it
+        pass
+
+    plan = build_plan(cmp, [install, remove], {}, {"left": left, "right": right}, {"left": Live(), "right": Live()})
     ops = {o.kind: o for o in plan.ops}
-    for kind in ("package-install", "package-remove"):
-        assert ops[kind].status == "unsupported" and "on Gentoo yet" in ops[kind].reason
+    assert ops["package-install"].status == "ready"
+    assert command_preview(ops["package-install"]) == "sudo emerge --ask --noreplace -- app-shells/fzf"
+    assert any("compiled" in n for n in plan.notes)
+    assert ops["package-remove"].status == "unsupported" and "can't remove packages on Gentoo yet" in ops["package-remove"].reason

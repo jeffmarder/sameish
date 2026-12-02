@@ -13,7 +13,7 @@ from typing import Any
 from collections.abc import Callable
 
 from .content import parse_keys, redact
-from .machine import SAFE_NAME, Machine
+from .machine import SAFE_ATOM, SAFE_NAME, Machine
 from .plan import KIND_ORDER, Op, Plan
 
 
@@ -93,13 +93,21 @@ def set_keys(text: str, values: dict[str, str | None]) -> str:
 
 
 def _command(op: Op, machine: Machine) -> list[str]:
+    from .plan import PACKAGE_COMMAND_FAMILIES
+
     family = op.params.get("family")
-    names = [n for n in op.params.get("names", []) if SAFE_NAME.match(n)]
-    if op.kind in ("package-install", "package-remove", "package-mark") and not names:
-        raise ApplyError("no valid package names")
-    if op.kind in ("package-install", "package-remove", "package-mark") and family not in ("arch", "fedora"):
-        raise ApplyError(f"no package commands for this distribution ({family or 'unknown'})")
+    valid = SAFE_ATOM if family == "gentoo" else SAFE_NAME  # Gentoo names are category/name
+    names = [n for n in op.params.get("names", []) if isinstance(n, str) and valid.match(n)]
+    if op.kind in ("package-install", "package-remove", "package-mark"):
+        if not names or len(names) != len(op.params.get("names", [])):
+            raise ApplyError("no valid package names" if not names else "an invalid package name")
+        if family not in PACKAGE_COMMAND_FAMILIES[op.kind]:
+            raise ApplyError(f"no {op.kind} command for this distribution ({family or 'unknown'})")
     if op.kind == "package-install":
+        if family == "gentoo":
+            # --noreplace: leave installed packages alone; without --oneshot emerge adds them to
+            # the world set, so they count as chosen. --ask shows what will be built first.
+            return ["emerge", "--ask", "--noreplace", "--", *names]
         return ["pacman", "-S", "--needed", "--", *names] if family == "arch" else ["dnf", "install", "--", *names]
     if op.kind == "package-remove":
         return ["pacman", "-Rs", "--", *names] if family == "arch" else ["dnf", "remove", "--", *names]
