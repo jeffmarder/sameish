@@ -202,6 +202,10 @@ button.on:not(.use-left):not(.use-right) { background: var(--text); color: var(-
   background: var(--panel-2); font-weight: 600; font-size: 13px;
 }
 .card > header .sub { font-weight: 400; color: var(--muted); }
+.card > header .file-choice { margin-left: auto; display: flex; gap: 6px; align-items: center; font-weight: 400; }
+.card > header .file-choice button { padding: 3px 9px; font-size: 12px; }
+.card > header .file-choice button:disabled { opacity: .45; cursor: not-allowed; }
+.card > header .file-choice .warn { color: var(--warn); font-size: 12px; }
 .card .body { padding: 12px 14px; }
 .note { color: var(--muted); font-size: 13px; }
 .errors { color: var(--warn); background: var(--warn-soft); padding: 8px 12px; border-radius: 6px; font-size: 13px; }

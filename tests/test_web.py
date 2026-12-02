@@ -12,23 +12,6 @@ from test_compare import LEFT, RIGHT
 TOKEN = "test-token"
 
 
-@pytest.fixture
-def server(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    left, right = copy.deepcopy(LEFT), copy.deepcopy(RIGHT)
-    left["host"]["machine_key"], right["host"]["machine_key"] = "aaaa", "bbbb"
-    inv = {"L": left, "R": right}
-    app = App("L", "R", loader=lambda spec: copy.deepcopy(inv[spec]))
-    port_ref = [0]
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, TOKEN, port_ref))
-    port_ref[0] = httpd.server_address[1]
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
-    t.start()
-    yield f"http://127.0.0.1:{port_ref[0]}"
-    httpd.shutdown()
-    httpd.server_close()
-
-
 def call(url, body=None, token=TOKEN, ctype="application/json", host=None):
     req = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None)
     if token:
@@ -160,3 +143,14 @@ def test_item_detail(server):
     assert detail["item"]["key"] == "home:~/.config/htop"
     assert detail["errors"]  # saved/fake inventories have no content source
     assert call(f"{server}/api/item?key=nope")[0] == 404
+
+
+def test_choose_one_file_of_a_folder(server):
+    status, body = call(f"{server}/api/decide", {"action": "use", "source": "left",
+                                                 "items": [{"key": "home:~/.config/htop", "file": "htoprc"}]})
+    assert status == 200 and json.loads(body)["done"] == ["home:~/.config/htop#file:htoprc"]
+    data = json.loads(call(f"{server}/api/session")[1])
+    assert next(i for i in data["items"] if i["key"] == "home:~/.config/htop")["sub_decisions"] == 1
+    status, body = call(f"{server}/api/decide", {"action": "clear", "items": [{"key": "home:~/.config/htop#file:htoprc"}]})
+    assert json.loads(body)["done"] == ["home:~/.config/htop#file:htoprc"]
+

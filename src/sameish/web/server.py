@@ -27,10 +27,11 @@ from ..availability import enrich
 from ..compare import compare
 from ..equivalence import Equivalences, family_of
 from ..overview import diary, meter
+from ..plan import home_file_fingerprint
 from ..content import REDACTED, compare_setting
 from ..session import (
-    DecisionStore, Item, annotate_drift, apply_decisions, build_items, record_agreement, save_last_session,
-    stow_summary,
+    DecisionStore, Item, annotate_drift, apply_decisions, build_items, file_key, record_agreement,
+    save_last_session, stow_summary,
 )
 from ..transport import TransportError
 
@@ -165,11 +166,26 @@ class App:
                     d = self.store.decisions.get(e["sub_key"])
                     e["decision"] = d if d and d.get("fingerprint") == e["fingerprint"] else None
                     e["decision_stale"] = bool(d) and e["decision"] is None
+            if item.area == "home":
+                for f in files:
+                    if not f.get("name") or self._file_choice_fp(item, f["name"]) is None:
+                        continue
+                    f["file_key"] = file_key(item.key, f["name"])
+                    d = self.store.decisions.get(f["file_key"])
+                    f["file_decision"] = d if d and d.get("fingerprint") == self._file_choice_fp(item, f["name"]) else None
+                    f["file_decision_stale"] = bool(d) and f["file_decision"] is None
             out["files"] = files
             out["partial"] = any(c.get("partial") for c in (left, right) if c)
         elif item.area == "package":
             out["packages"] = self._package_detail(item)
         return out
+
+    def _file_choice_fp(self, item: Item, rel: str) -> str | None:
+        """Fingerprint of a choosable file inside a home folder; None if it can't be chosen alone."""
+        if item.area != "home" or not rel or rel.startswith("/") or ".." in rel.split("/"):
+            return None
+        mk = {"left": self.cmp.left["machine_key"], "right": self.cmp.right["machine_key"]}
+        return home_file_fingerprint(self.inv, mk, item.title, rel)
 
     def _package_detail(self, item: Item) -> dict[str, Any]:
         def describe(side: str, names: list[str]) -> list[dict[str, Any]]:
@@ -321,9 +337,20 @@ class App:
                 key = entry.get("key") if isinstance(entry, dict) else None
                 if not isinstance(key, str):
                     continue
-                if action == "clear" and key.startswith("unstow:"):
+                if action == "clear" and (key.startswith("unstow:") or "#" in key):
                     if self.store.clear(key):
                         done.append(key)
+                    continue
+                if action == "use" and isinstance(entry.get("file"), str):
+                    # A per-file choice: the server, not the page, says what the choice is about.
+                    base, rel = self.by_key.get(key), entry["file"]
+                    fp = self._file_choice_fp(base, rel) if base is not None else None
+                    if fp is None:
+                        raise ValueError("that file can't be chosen on its own")
+                    target = Item(key=file_key(base.key, rel), area="home", title=rel, state="file-differs",
+                                  left=None, right=None, fingerprint=fp)
+                    self.store.decide(target, action, source, file=rel)
+                    done.append(target.key)
                     continue
                 if "#" in key:
                     base = self.by_key.get(key.split("#", 1)[0])

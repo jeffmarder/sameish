@@ -241,6 +241,9 @@ stops it.
     paths refused, size-capped). Key/value files (KDE/INI, JSON, TOML, `key=value`)
     are compared key by key, with likely app-state keys collapsed. Click a value to
     choose that machine's value for that key. Other files get a side-by-side diff.
+    In a folder, each differing file has its own buttons ("Use laptop's", "Copy to
+    desktop", "Delete on desktop") to take just that file and leave the rest of the
+    folder alone. A choice for the whole folder overrides them.
 - **Plan & apply** (header button, or `#plan`): the same plan as `sameish plan`, checked
   against both machines, with sudo/removal badges, reasons and exact commands. "Include
   removals" is opt-in. Apply asks for confirmation, then runs one machine at a time with
@@ -352,7 +355,7 @@ setuid bits, and each file's content must match its recorded fingerprint.
 
 ## Plan and apply
 
-`plan` turns "use" decisions (and key-level choices from the UI) into operations
+`plan` turns "use" decisions (and per-file and key-level choices from the UI) into operations
 on a specific machine, and checks each one against that machine with read-only
 probes. It asks:
 
@@ -386,6 +389,10 @@ time:
   value never passes through a shell. A value that was redacted when you chose it is
   refused key by key. Resetting values only the other machine lacks is a removal. Writes
   need the session bus there (checked when planning).
+- **Single files in a folder:** only the chosen file is written (or deleted, which is
+  a removal); the rest of the folder is left as it is. Both folders must have been
+  fingerprinted completely. A file that changed on either machine since you chose it
+  needs choosing again.
 - **Key-level edits:** only the chosen keys change in INI/key=value files; everything
   else is left as it is. A key whose values changed since you decided, or that holds
   a secret, is refused.

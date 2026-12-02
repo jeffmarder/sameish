@@ -123,3 +123,29 @@ def machines(tmp_path):
     rroot, rhome = make_machine(tmp_path, "desktop")
     right = dest_runner(system=f"flathub\t{FLATHUB}\t\n", offers={("system", "flathub"): ["md.obsidian.Obsidian"]})
     return {"left": FakeMachine(lhome, lroot), "right": FakeMachine(rhome, rroot, right)}
+
+
+@pytest.fixture
+def server(tmp_path, monkeypatch):
+    """The web UI over two fixture inventories, on a free local port."""
+    import copy
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    from sameish.web.server import App, make_handler
+    from test_compare import LEFT, RIGHT
+    from test_web import TOKEN
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    left, right = copy.deepcopy(LEFT), copy.deepcopy(RIGHT)
+    left["host"]["machine_key"], right["host"]["machine_key"] = "aaaa", "bbbb"
+    inv = {"L": left, "R": right}
+    app = App("L", "R", loader=lambda spec: copy.deepcopy(inv[spec]))
+    port_ref = [0]
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, TOKEN, port_ref))
+    port_ref[0] = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    yield f"http://127.0.0.1:{port_ref[0]}"
+    httpd.shutdown()
+    httpd.server_close()

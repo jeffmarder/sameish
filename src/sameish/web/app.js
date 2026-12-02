@@ -188,7 +188,7 @@ function metaLine(item) {
     if (n) parts.push(d.changed[0] === "" ? "content differs" : `${n} ${noun}${n === 1 ? " differs" : "s differ"}`);
     if (d.only_left && d.only_left.length) parts.push(`${d.only_left.length} only on ${L()}`);
     if (d.only_right && d.only_right.length) parts.push(`${d.only_right.length} only on ${R()}`);
-    if (item.sub_decisions) parts.push(`${item.sub_decisions} key${item.sub_decisions === 1 ? "" : "s"} decided`);
+    if (item.sub_decisions) parts.push(`${item.sub_decisions} choice${item.sub_decisions === 1 ? "" : "s"} made inside`);
     return parts.join(" · ");
   }
   return null;
@@ -610,7 +610,7 @@ function decidedText(item) {
   const d = item.decision;
   if (item.view === "changed")
     return h("span", { class: "warn" }, "Something changed on one of the machines since you decided. Review it again.");
-  if (!d) return item.sub_decisions ? `${item.sub_decisions} individual key decisions below.` : "Not decided yet.";
+  if (!d) return item.sub_decisions ? `${item.sub_decisions} individual choice${item.sub_decisions === 1 ? "" : "s"} (files or keys) below.` : "Not decided yet.";
   if (d.action === "use") {
     const side = d.source === S.session.left.machine_key ? "left" : "right";
     return h("span", {}, "Planned: ", h("b", {}, useLabels(item)[side]), ` · decided ${d.at.slice(0, 10)}. Nothing is applied yet.`);
@@ -636,7 +636,8 @@ function fileCard(item, f) {
   const name = f.name || shortTitle(item.title);
   const sub = { "only-left": `only on ${L()}`, "only-right": `only on ${R()}`, "same-values": "same values, different formatting" }[f.status]
     || (f.kind === "keys" ? `${f.entries.length} key${f.entries.length === 1 ? " differs" : "s differ"}` : f.kind === "binary" ? "binary" : "text differs");
-  const card = h("div", { class: "card" }, h("header", {}, h("span", { class: "mono" }, name), h("span", { class: "sub" }, sub)));
+  const card = h("div", { class: "card" }, h("header", {}, h("span", { class: "mono" }, name), h("span", { class: "sub" }, sub),
+    fileChoice(item, f)));
   const body = h("div", {});
   if (f.kind === "keys" && f.entries) {
     const prefs = f.entries.filter((e) => !e.state), state = f.entries.filter((e) => e.state);
@@ -658,6 +659,38 @@ function fileCard(item, f) {
   }
   card.append(body);
   return card;
+}
+
+// One file inside a folder can be chosen on its own ("just this machine's config.toml").
+function fileChoice(item, f) {
+  if (!f.file_key) return null;
+  const whole = item.decision && ["use", "ignore"].includes(item.decision.action);
+  const d = f.file_decision;
+  const chosen = d && d.action === "use" ? (d.source === S.session.left.machine_key ? "left" : "right") : null;
+  const label = (side) => f.status === `only-${side}` ? `Copy to ${sideName(other(side))}`
+    : f.status === `only-${other(side)}` ? `Delete on ${sideName(other(side))}` : `Use ${sideName(side)}'s`;
+  const box = h("span", { class: "file-choice" });
+  if (f.file_decision_stale) box.append(h("span", { class: "warn", title: "The file changed since you chose; choose again" }, "↻ changed"));
+  for (const side of ["left", "right"]) {
+    const off = whole || (blockedUse(side) && chosen !== side);
+    box.append(h("button", {
+      class: `use-${side}` + (chosen === side ? " on" : ""), disabled: off,
+      title: whole ? "The whole folder is decided; clear that to choose files one by one"
+        : off ? READ_ONLY_NOTE : chosen === side ? "Chosen. Click again to undo" : `Only this file: ${label(side).toLowerCase()}`,
+      onclick: () => decideFile(f, chosen === side ? "clear" : "use", side),
+    }, (chosen === side ? "✓ " : "") + label(side)));
+  }
+  return box;
+}
+
+async function decideFile(f, action, side) {
+  try {
+    await api("/api/decide", { action, source: side, items: [action === "clear" ? { key: f.file_key } : { key: S.selected, file: f.name }] });
+    S.details.delete(S.selected);
+    await reload();
+    render();
+    await select(S.selected);
+  } catch (e) { toast(e.message, true); }
 }
 
 function keyTable(entries) {

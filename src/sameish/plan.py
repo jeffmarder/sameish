@@ -88,6 +88,19 @@ def _files_of(res: dict[str, Any] | None) -> dict[str, str] | None:
     return None
 
 
+def _contents_of(res: dict[str, Any] | None) -> tuple[dict[str, str], bool] | None:
+    """({rel: fingerprint}, partial) for a home resource, even when not every file could be
+    fingerprinted; None for a setting whose files aren't listed at all."""
+    if res is None:
+        return {}, False
+    attrs = res.get("attrs", {})
+    if res["kind"] == "config-dir" and isinstance(attrs.get("contents"), dict):
+        return dict(attrs["contents"]), bool(attrs.get("contents_partial"))
+    if res["kind"] == "config-file" and isinstance(attrs.get("fingerprint"), str):
+        return {"": attrs["fingerprint"]}, False
+    return None
+
+
 def build_plan(cmp, items: list[Item], decisions: dict[str, dict[str, Any]], inv: dict[str, dict[str, Any]],
                machines: dict[str, Machine], refresh_metadata: bool = False, equivalences=None) -> Plan:
     plan = Plan(cmp.left, cmp.right)
@@ -117,6 +130,7 @@ def build_plan(cmp, items: list[Item], decisions: dict[str, dict[str, Any]], inv
             _plan_dconf(plan, item, src, inv)
 
     _plan_key_decisions(plan, by_key, decisions, side_of_key, inv)
+    _plan_file_decisions(plan, by_key, decisions, side_of_key, inv)
     _plan_unstow(plan, decisions, side_of_key, inv)
     _plan_dconf_keys(plan, by_key, decisions, side_of_key)
     _resolve_packages(plan, pkg_requests, inv, machines, refresh_metadata, equivalences)
@@ -225,49 +239,112 @@ def _plan_home(plan: Plan, item: Item, src: str, inv) -> None:
         plan.ops.append(Op(item.key, dest, "file-write", f"copy {ident}", status="unsupported",
                            reason="content could not be fingerprinted completely (too many files or a symlink)"))
         return
+    if s_res is None:
+        # The wanted state is "absent": remove it on the other machine.
+        rels = sorted(rel for rel, fp in d_files.items() if not fp.startswith("link:"))
+    else:
+        rels = sorted(set(s_files) | {rel for rel, fp in d_files.items() if not fp.startswith("link:")})
+    for rel in rels:
+        _plan_home_file(plan, item.key, ident, rel, src, s_files, d_files, d_res)
+
+
+def _plan_home_file(plan: Plan, key: str, ident: str, rel: str, src: str,
+                    s_files: dict[str, str], d_files: dict[str, str], d_res: dict[str, Any] | None) -> None:
+    """Make one file of a home setting on dest match src: write it, or delete it if src has none."""
+    dest = other(src)
     d_attrs = (d_res or {}).get("attrs", {})
     d_managed = d_attrs.get("managed") if isinstance(d_attrs.get("managed"), dict) else None
     d_managed_files = d_attrs.get("managed_files") or {}
-
-    def target(rel: str) -> tuple[str, str, str]:
-        """Where a write for rel must go on dest: the Stow source if Stow manages it there."""
-        if rel in d_managed_files:
-            return d_managed_files[rel], "", f" (Stow source of {_join(ident, rel)})"
-        if d_managed:
-            return d_managed["source"], rel, f" (Stow source of {_join(ident, rel)})"
-        return ident, rel, ""
-
-    if s_res is None:
-        # The wanted state is "absent": remove it on the other machine.
-        for rel, fp in sorted(d_files.items()):
-            if fp.startswith("link:"):
-                continue
-            op = Op(item.key, dest, "file-delete", f"delete {_join(ident, rel)}", destructive=True,
-                    params={"id": ident, "rel": rel, "expect": fp})
-            if rel in d_managed_files or d_managed:
-                op.status, op.reason = "unsupported", "managed by Stow there; remove it from your dotfiles repo by hand"
-            plan.ops.append(op)
+    fp, d_fp = s_files.get(rel), d_files.get(rel)
+    if fp is None:
+        if d_fp is None or d_fp.startswith("link:"):
+            return
+        op = Op(key, dest, "file-delete", f"delete {_join(ident, rel)}", destructive=True,
+                params={"id": ident, "rel": rel, "expect": d_fp})
+        if rel in d_managed_files or d_managed:
+            op.status, op.reason = "unsupported", "managed by Stow there; remove it from your dotfiles repo by hand"
+        plan.ops.append(op)
         return
-    for rel, fp in sorted(s_files.items()):
-        if fp.startswith("link:"):
+    if fp.startswith("link:"):
+        plan.ops.append(Op(key, dest, "file-write", f"copy {_join(ident, rel)}", status="unsupported",
+                           reason="symlinks are not copied"))
+        return
+    if d_fp == fp:
+        return
+    # Where the write must go on dest: the Stow source if Stow manages it there.
+    if rel in d_managed_files:
+        tid, trel, note = d_managed_files[rel], "", f" (Stow source of {_join(ident, rel)})"
+    elif d_managed:
+        tid, trel, note = d_managed["source"], rel, f" (Stow source of {_join(ident, rel)})"
+    else:
+        tid, trel, note = ident, rel, ""
+    plan.ops.append(Op(key, dest, "file-write",
+                       f"{'update' if d_fp is not None else 'create'} {_join(tid, trel)}{note}",
+                       params={"id": tid, "rel": trel, "expect": d_fp, "source": src,
+                               "source_id": ident, "source_rel": rel, "source_fp": fp,
+                               "stow": bool(note)}))
+
+
+def home_file_fingerprint(inv: dict[str, dict[str, Any]], machine_keys: dict[str, str], ident: str,
+                          rel: str) -> str | None:
+    """What a per-file choice is made about: the file's fingerprint on each side ("?" where a
+    folder wasn't read completely and the file isn't among those that were). None if the file
+    can't be chosen: neither side lists it, or a side's files aren't listed at all."""
+    values = {}
+    for side in ("left", "right"):
+        c = _contents_of(_user_resources(inv[side]).get(ident))
+        if c is None:
+            return None
+        contents, partial = c
+        values[machine_keys[side]] = contents.get(rel, "?" if partial else None)
+    if not any(v not in (None, "?") for v in values.values()):
+        return None
+    return _decision_fp(values)
+
+
+def _decision_fp(values: dict[str, Any]) -> str:
+    import hashlib
+    import json
+
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _plan_file_decisions(plan: Plan, by_key, decisions, side_of_key, inv) -> None:
+    """Per-file choices inside a home folder ("use this machine's config.toml"). Unlike a whole
+    folder, one file can be copied even if the folder wasn't read completely (say a snapshot that
+    met a socket): the write is re-checked against the destination and the source when applied.
+    Deleting because the source lacks the file needs the source's complete list."""
+    mk = {side: key for key, side in side_of_key.items()}
+    for key, d in sorted(decisions.items()):
+        rel = d.get("file")
+        if "#" not in key or d.get("action") != "use" or not isinstance(rel, str):
+            continue
+        item = by_key.get(key.split("#", 1)[0])
+        if item is None or item.area != "home" or (item.decision and item.decision.get("action") in ("use", "ignore")):
+            continue  # whole-item decisions win
+        src = side_of_key.get(d.get("source"))
+        if src is None:
+            continue
+        dest, ident = other(src), item.title
+        s_res, d_res = _user_resources(inv[src]).get(ident), _user_resources(inv[dest]).get(ident)
+        s_c, d_c = _contents_of(s_res), _contents_of(d_res)
+        if s_c is None or d_c is None:
             plan.ops.append(Op(item.key, dest, "file-write", f"copy {_join(ident, rel)}", status="unsupported",
-                               reason="symlinks are not copied"))
+                               reason="its files could not be listed"))
             continue
-        if d_files.get(rel) == fp:
+        (s_files, s_partial), (d_files, d_partial) = s_c, d_c
+        if s_files.get(rel) == d_files.get(rel) and (rel in d_files or not d_partial) \
+                and (rel in s_files or not s_partial):
+            continue  # already the same (e.g. applied earlier)
+        if home_file_fingerprint(inv, mk, ident, rel) != d.get("fingerprint"):
+            plan.ops.append(Op(item.key, dest, "file-write", f"copy {_join(ident, rel)}", status="needs-review",
+                               reason="the file changed since you chose it; choose again"))
             continue
-        tid, trel, note = target(rel)
-        plan.ops.append(Op(item.key, dest, "file-write",
-                           f"{'update' if rel in d_files else 'create'} {_join(tid, trel)}{note}",
-                           params={"id": tid, "rel": trel, "expect": d_files.get(rel), "source": src,
-                                   "source_id": ident, "source_rel": rel, "source_fp": fp,
-                                   "stow": bool(note)}))
-    for rel, fp in sorted(d_files.items()):
-        if rel not in s_files and not fp.startswith("link:"):
-            op = Op(item.key, dest, "file-delete", f"delete {_join(ident, rel)}", destructive=True,
-                    params={"id": ident, "rel": rel, "expect": fp})
-            if rel in d_managed_files or d_managed:
-                op.status, op.reason = "unsupported", "managed by Stow there; remove it from your dotfiles repo by hand"
-            plan.ops.append(op)
+        if rel not in s_files and s_partial:
+            plan.ops.append(Op(item.key, dest, "file-delete", f"delete {_join(ident, rel)}", status="unsupported",
+                               reason="not every file there could be read, so it isn't known to be missing"))
+            continue
+        _plan_home_file(plan, item.key, ident, rel, src, s_files, d_files, d_res)
 
 
 def _join(ident: str, rel: str) -> str:
@@ -279,7 +356,7 @@ def _plan_key_decisions(plan: Plan, by_key, decisions, side_of_key, inv) -> None
 
     groups: dict[tuple[str, str, str], dict[str, str]] = {}
     for key, d in decisions.items():
-        if "#" not in key or d.get("action") != "use":
+        if "#" not in key or d.get("action") != "use" or "file" in d:
             continue
         base, rest = key.split("#", 1)
         item = by_key.get(base)
@@ -410,7 +487,7 @@ def _n(keys: list[str]) -> str:
 def _plan_dconf_keys(plan: Plan, by_key, decisions, side_of_key) -> None:
     groups: dict[tuple[str, str], dict[str, str]] = {}
     for key, d in decisions.items():
-        if "#" not in key or d.get("action") != "use":
+        if "#" not in key or d.get("action") != "use" or "file" in d:
             continue
         base, rest = key.split("#", 1)
         item = by_key.get(base)

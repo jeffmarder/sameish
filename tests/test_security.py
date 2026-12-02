@@ -2,6 +2,7 @@
 
 import base64
 import copy
+import json
 import os
 import stat
 
@@ -12,6 +13,7 @@ from sameish.content import ContentError, _allowed, canonical_home_id
 from sameish.machine import read_raw, write_files
 from sameish.model import SCHEMA
 from test_compare import LEFT, RIGHT
+from test_web import call
 
 DATA = base64.b64encode(b"ssh-ed25519 AAAA attacker\n").decode()
 
@@ -326,3 +328,17 @@ def test_a_fifo_in_home_never_hangs_or_is_read(tmp_path):
     assert set(res.attrs["contents"]) == {"config.toml"} and res.attrs["contents_partial"] is False
     with pytest.raises(OSError):
         fingerprint_file(app / "trap", os.lstat(app / "trap"))
+
+
+def test_file_choice_is_checked_by_the_server_not_the_page(server):
+    """The page names a file; the server decides whether it's a real, choosable file of that item
+    and computes the fingerprint itself."""
+    for rel in ("../../.ssh/id_ed25519", "/etc/shadow", "nothere", ""):
+        status, _ = call(f"{server}/api/decide", {"action": "use", "source": "left",
+                                                     "items": [{"key": "home:~/.config/htop", "file": rel}]})
+        assert status == 400, rel
+    status, _ = call(f"{server}/api/decide", {"action": "use", "source": "left",
+                                              "items": [{"key": "package:helix", "file": "x"}]})
+    assert status == 400
+    data = json.loads(call(f"{server}/api/session")[1])
+    assert next(i for i in data["items"] if i["key"] == "home:~/.config/htop")["sub_decisions"] == 0

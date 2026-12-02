@@ -227,11 +227,14 @@ class DecisionStore:
     def decisions(self) -> dict[str, dict[str, Any]]:
         return self.data["decisions"]
 
-    def decide(self, item: Item, action: str, source: str | None = None) -> None:
+    def decide(self, item: Item, action: str, source: str | None = None, file: str | None = None) -> None:
+        """file: for a per-file choice inside a home folder, the file's path within it."""
         if action not in ACTIONS:
             raise ValueError(f"unknown action {action!r}")
         record = {"action": action, "fingerprint": item.fingerprint, "state": item.state,
                   "at": datetime.now(UTC).isoformat(timespec="seconds")}
+        if file is not None:
+            record["file"] = file
         if action == "use":
             if not source:
                 raise ValueError("'use' needs the machine whose version is wanted")
@@ -260,6 +263,11 @@ class DecisionStore:
 
     def clear(self, key: str) -> bool:
         return self.decisions.pop(key, None) is not None
+
+
+def file_key(item_key: str, rel: str) -> str:
+    """Decision key for choosing one file inside a home folder (the record's "file" says which)."""
+    return f"{item_key}#file:{rel}"
 
 
 def unstow_key(package: str, machine_key: str) -> str:

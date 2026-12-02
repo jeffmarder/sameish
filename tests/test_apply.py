@@ -356,3 +356,108 @@ def test_redacted_values_are_not_copied_key_by_key(world):
     outcomes = apply_plan(plan, machines, echo=lambda s: None)
     assert not outcomes[0].ok and "secret" in outcomes[0].message
     assert "s3cr3t" not in (world["right"][1] / ".config" / "app.conf").read_text()
+
+
+# --- per-file choices inside a folder ------------------------------------------------------
+
+
+def _herdr(world):
+    for side, cfg in (("left", "theme = 'dark'\n"), ("right", "theme = 'light'\n")):
+        d = world[side][1] / ".config" / "herdr"
+        d.mkdir()
+        (d / "config.toml").write_text(cfg)
+        (d / "session.json").write_text(f'{{"from": "{side}"}}\n')
+    (world["left"][1] / ".config" / "herdr" / "extra.toml").write_text("x = 1\n")
+
+
+def decide_file(world, rel, side, fingerprint=None):
+    from sameish.plan import home_file_fingerprint
+    from sameish.session import Item, file_key
+
+    cmp, _items, store, inv, _m = session(world)
+    mk = {"left": cmp.left["machine_key"], "right": cmp.right["machine_key"]}
+    fp = fingerprint or home_file_fingerprint(inv, mk, "~/.config/herdr", rel)
+    item = Item(key=file_key("home:~/.config/herdr", rel), area="home", title=rel, state="file-differs",
+                left=None, right=None, fingerprint=fp)
+    store.decide(item, "use", mk[side], file=rel)
+    store.save()
+
+
+def test_one_file_of_a_folder_is_copied_alone(world):
+    _herdr(world)
+    decide_file(world, "config.toml", "left")
+    plan, machines = plan_for(world)
+    (op,) = [o for o in plan.ops if o.item == "home:~/.config/herdr"]
+    assert (op.kind, op.target, op.status) == ("file-write", "right", "ready")
+    assert op.summary == "update ~/.config/herdr/config.toml"
+    outcomes = apply_plan(plan, machines, echo=lambda s: None)
+    assert all(o.ok for o in outcomes)
+    rdir = world["right"][1] / ".config" / "herdr"
+    assert (rdir / "config.toml").read_text() == "theme = 'dark'\n"
+    assert (rdir / "session.json").read_text() == '{"from": "right"}\n'  # untouched
+    assert not (rdir / "extra.toml").exists()
+    plan, _ = plan_for(world)  # done: nothing left to do for it, and no "changed" complaint
+    assert not [o for o in plan.ops if o.item == "home:~/.config/herdr"]
+
+
+def test_file_choice_made_before_a_change_is_not_applied(world):
+    _herdr(world)
+    decide_file(world, "config.toml", "left")
+    (world["left"][1] / ".config/herdr/config.toml").write_text("theme = 'other'\n")
+    plan, _ = plan_for(world)
+    (op,) = [o for o in plan.ops if o.item == "home:~/.config/herdr"]
+    assert op.status == "needs-review" and "changed since you chose" in op.reason
+
+
+def test_file_choice_for_a_file_missing_on_the_source_is_an_opt_in_delete(world):
+    _herdr(world)
+    decide_file(world, "extra.toml", "right")  # right has none: the wanted state is absent
+    plan, machines = plan_for(world)
+    (op,) = [o for o in plan.ops if o.item == "home:~/.config/herdr"]
+    assert (op.kind, op.target, op.destructive) == ("file-delete", "left", True)
+    assert apply_plan(plan, machines, echo=lambda s: None) == []
+    assert (world["left"][1] / ".config/herdr/extra.toml").exists()
+
+
+def test_whole_folder_decision_wins_over_file_choices(world):
+    _herdr(world)
+    decide_file(world, "config.toml", "right")
+    decide(world, "home:~/.config/herdr", "ignore")
+    plan, _ = plan_for(world)
+    assert not [o for o in plan.ops if o.item == "home:~/.config/herdr"]
+
+
+def _plan_with_partial_source(world, side):
+    """As if side's ~/.config/herdr had been read incompletely (e.g. a snapshot taken by a version
+    that tripped over a socket there)."""
+    cmp, items, store, inv, machines = session(world)
+    for r in inv[side]["resources"]:
+        if r["id"] == "~/.config/herdr":
+            r["attrs"]["contents_partial"] = True
+    return build_plan(cmp, items, store.decisions, inv, machines), machines, inv, cmp
+
+
+def test_one_file_can_be_taken_from_a_folder_that_was_not_read_completely(world):
+    _herdr(world)
+    decide_file(world, "config.toml", "left")
+    plan, machines, _inv, _cmp = _plan_with_partial_source(world, "left")
+    (op,) = [o for o in plan.ops if o.item == "home:~/.config/herdr"]
+    assert (op.kind, op.status) == ("file-write", "ready")
+    assert all(o.ok for o in apply_plan(plan, machines, echo=lambda s: None))
+    assert (world["right"][1] / ".config/herdr/config.toml").read_text() == "theme = 'dark'\n"
+
+
+def test_a_file_missing_from_an_incompletely_read_folder_is_never_deleted_elsewhere(world):
+    from sameish.plan import home_file_fingerprint
+
+    _herdr(world)
+    (world["left"][1] / ".config/herdr/extra.toml").unlink()
+    (world["right"][1] / ".config/herdr/extra.toml").write_text("y = 2\n")
+    _plan, _m, inv, cmp = _plan_with_partial_source(world, "left")
+    mk = {"left": cmp.left["machine_key"], "right": cmp.right["machine_key"]}
+    decide_file(world, "extra.toml", "left", fingerprint=home_file_fingerprint(inv, mk, "~/.config/herdr", "extra.toml"))
+    plan, machines, _inv, _cmp = _plan_with_partial_source(world, "left")
+    (op,) = [o for o in plan.ops if o.item == "home:~/.config/herdr"]
+    assert (op.kind, op.status) == ("file-delete", "unsupported") and "isn't known to be missing" in op.reason
+    apply_plan(plan, machines, allow_removals=True, echo=lambda s: None)
+    assert (world["right"][1] / ".config/herdr/extra.toml").exists()
