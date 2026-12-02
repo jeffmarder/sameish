@@ -13,10 +13,10 @@ from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
-from .machine import SAFE_NAME
+from .machine import SAFE_ATOM, SAFE_NAME
 
 SCHEMA = "sameish.equivalences/0"
-FAMILIES = {"arch", "fedora"}
+FAMILIES = {"arch", "fedora", "gentoo"}
 
 
 def _default_path() -> Path:
@@ -71,7 +71,8 @@ class Equivalences:
 def _valid(r: Any) -> bool:
     try:
         return all(r[k]["family"] in FAMILIES and r[k]["names"] and
-                   all(isinstance(n, str) and SAFE_NAME.match(n) for n in r[k]["names"]) for k in ("a", "b"))
+                   all(isinstance(n, str) and (SAFE_ATOM if r[k]["family"] == "gentoo" else SAFE_NAME).match(n)
+                       for n in r[k]["names"]) for k in ("a", "b"))
     except (KeyError, TypeError):
         return False
 

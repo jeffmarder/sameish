@@ -141,6 +141,7 @@ def build_plan(cmp, items: list[Item], decisions: dict[str, dict[str, Any]], inv
     _plan_dconf_keys(plan, by_key, decisions, side_of_key)
     _resolve_packages(plan, pkg_requests, inv, machines, refresh_metadata, equivalences)
     _block_read_only(plan, machines)
+    _unsupported_package_managers(plan, inv)
     _probe_units_and_stow(plan, machines)
     _probe_flatpak(plan, machines, refresh_metadata)
     _probe_unstow(plan, machines)
@@ -196,6 +197,21 @@ def _plan_package(plan: Plan, item: Item, src: str, inv, pkg_requests) -> None:
         plan.ops.append(Op(item.key, chosen_side, "package-mark", f"mark {name} as a dependency",
                            privileged=True, params={"names": [name], "reason": "dependency",
                                                     "family": _family(inv[chosen_side])}))
+
+
+PACKAGE_COMMAND_FAMILIES = {"arch", "fedora"}  # apply._command has commands for these only
+
+
+def _unsupported_package_managers(plan: Plan, inv) -> None:
+    """Package ops on a machine whose package manager Sameish can't drive are never ready."""
+    from .availability import FAMILY_LABEL
+
+    for op in plan.ops:
+        if op.kind in ("package-install", "package-remove", "package-mark") and op.status != "unsupported":
+            fam = op.params.get("family") or _family(inv[op.target])  # the live probe's answer first
+            if fam not in PACKAGE_COMMAND_FAMILIES:
+                op.status = "unsupported"
+                op.reason = f"Sameish can't install, remove or mark packages on {FAMILY_LABEL.get(fam, 'this distribution')} yet"
 
 
 def _resolve_packages(plan: Plan, pkg_requests, inv, machines, refresh: bool, equivalences=None) -> None:

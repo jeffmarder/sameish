@@ -11,9 +11,9 @@ from . import __version__
 from .etcscan import scan_etc
 from .homescan import scan_home
 from .model import Coverage, Inventory
-from .osinfo import is_arch_like, is_fedora_like, read_os_release
+from .osinfo import is_arch_like, is_fedora_like, is_gentoo_like, read_os_release
 from .provenance import apply_file_provenance, apply_package_provenance, package_events, read_installer_selections
-from .providers import dconf, flatpak, pacman, rpm
+from .providers import dconf, flatpak, pacman, portage, rpm
 from .providers.dnfhistory import anaconda_install_end, parse_history
 from .providers.pacmanlog import parse_log
 from .runner import Runner
@@ -67,8 +67,11 @@ def inspect(
             inv.warnings.append("Fedora-like OS but rpm not found; packages and /etc not inventoried")
         else:
             _inspect_rpm(inv, runner, root)
+    elif os_release and is_gentoo_like(os_release):
+        _inspect_gentoo(inv, root)
     else:
-        inv.warnings.append("no package provider for this OS yet (Arch and Fedora only); packages and /etc not inventoried")
+        inv.warnings.append("no package provider for this OS yet (Arch, Fedora and Gentoo only); "
+                            "packages and /etc not inventoried")
 
     fp = flatpak.collect(runner)
     inv.resources.extend(fp.resources)
@@ -124,6 +127,20 @@ def _inspect_arch(inv: Inventory, runner: Runner, root: Path) -> None:
                     cov.notes = [n for n in cov.notes if not n.startswith("explicit installs include")]
         inv.coverage.append(apply_file_provenance(inv.resources, history, root))
         inv.history = package_events(history)
+
+
+def _inspect_gentoo(inv: Inventory, root: Path) -> None:
+    result = portage.collect(root)
+    inv.package_index = result.package_index
+    inv.resources.extend(result.resources)
+    inv.coverage.extend(result.coverage)
+    inv.warnings.extend(result.warnings)
+    if result.ownership_known:
+        scan = scan_etc(root, result.owned_files, result.owned_dirs)
+        inv.resources.extend(scan.resources)
+        inv.coverage.append(scan.coverage)
+    # No package history yet: /var/log/emerge.log is usually readable by the portage group only,
+    # and the world set already says which packages you chose.
 
 
 def _inspect_rpm(inv: Inventory, runner: Runner, root: Path) -> None:

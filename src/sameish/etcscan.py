@@ -8,6 +8,7 @@ contents.
 from __future__ import annotations
 
 import os
+import re
 import stat
 from dataclasses import dataclass, field
 from datetime import datetime, UTC
@@ -19,6 +20,8 @@ from .rules import SKIP_DIR_NAMES, classify
 C = Classification
 
 REVIEW_SUFFIXES = (".pacnew", ".pacsave")
+# Portage writes a protected config file's new version beside it as ._cfg0000_NAME (dispatch-conf).
+CFG_PENDING = re.compile(r"^\._cfg\d{4}_(.+)$")
 DIR_COUNT_LIMIT = 10_000
 
 
@@ -104,7 +107,7 @@ def scan_etc(root: Path, owned_files: set[str], owned_dirs: set[str]) -> EtcScan
                 counts["unowned"] += 1
                 scan.resources.append(_unowned_symlink(path, lpath, st))
             elif stat.S_ISREG(st.st_mode):
-                if lpath.endswith(REVIEW_SUFFIXES):
+                if lpath.endswith(REVIEW_SUFFIXES) or CFG_PENDING.match(entry.name):
                     counts["review"] += 1
                     scan.resources.append(_review_file(lpath, st))
                 else:
@@ -209,12 +212,18 @@ def _generated_dir(lpath: str, reason: str, st: os.stat_result) -> Resource:
 
 
 def _review_file(lpath: str, st: os.stat_result) -> Resource:
-    base, _, suffix = lpath.rpartition(".")
-    note = (
-        f"new packaged version of {base} awaiting merge"
-        if suffix == "pacnew"
-        else f"saved copy of {base} left after package removal or upgrade"
-    )
+    parent, _, name = lpath.rpartition("/")
+    m = CFG_PENDING.match(name)
+    if m:
+        base, suffix = f"{parent}/{m.group(1)}", "cfg-pending"
+        note = f"new packaged version of {base} awaiting merge (etc-update or dispatch-conf)"
+    else:
+        base, _, suffix = lpath.rpartition(".")
+        note = (
+            f"new packaged version of {base} awaiting merge"
+            if suffix == "pacnew"
+            else f"saved copy of {base} left after package removal or upgrade"
+        )
     return Resource(
         kind="config-file",
         id=lpath,

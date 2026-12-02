@@ -157,7 +157,7 @@ def test_home_scanned_on_unsupported_os(fake_home):
     root, home = fake_home
     inv = inspect(FixtureRunner({}, tools=set()), root=root, machine="x86_64", home=home)
     assert any(r.scope == "user" for r in inv.resources)
-    assert any("Arch and Fedora only" in w for w in inv.warnings)
+    assert any("Arch, Fedora and Gentoo only" in w for w in inv.warnings)
 
 
 def test_stow_file_link_compares_with_plain_copy(fake_home):

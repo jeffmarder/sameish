@@ -196,7 +196,8 @@ backups) in `~/.local/state/sameish/`.
 Sameish is young and opinionated. It's built for one person's real workflow (an Arch
 laptop and a Fedora desktop) and is now shared in case it's useful to you.
 
-- **Distributions:** Arch Linux and conventional Fedora (not rpm-ostree/Silverblue).
+- **Distributions:** Arch Linux, conventional Fedora (not rpm-ostree/Silverblue) and Gentoo
+  (compared, not yet changed: nothing is installed there).
   Home settings are compared on any distribution.
 - **Two machines at a time.** Three machines work as pairs.
 - **Settings:** the top level of `~/.config` and your dotfiles. App defaults can't be

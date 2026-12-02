@@ -60,11 +60,11 @@ def _describe(r: Resource) -> str:
         return f"{what}{scope}{_date(r)}"
     if r.kind == "symlink":
         return f"-> {r.attrs.get('target') or '?'}{_date(r)}"
-    if r.provider == "pacman" and r.kind == "config-file":
+    if r.provider in ("pacman", "rpm", "portage") and r.kind == "config-file":
         pkg = r.attrs.get("package", "?")
         base = f"from {pkg}" if r.status == "modified" else f"{r.status}, from {pkg}"
         return base + _date(r)
-    if r.status in ("pacnew", "pacsave"):
+    if r.status in ("pacnew", "pacsave", "cfg-pending"):
         return r.evidence[0] if r.evidence else r.status
     if r.status == "unreadable":
         return "unreadable"

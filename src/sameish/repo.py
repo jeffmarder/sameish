@@ -15,17 +15,22 @@ PM_DEPENDS = {
     "arch": {"pacman", "libalpm.so", "pacman-mirrorlist", "archlinux-keyring", "pacman-contrib", "devtools"},
     "fedora": {"rpm", "rpm-libs", "librpm.so", "dnf", "dnf5", "libdnf5", "python3-dnf", "python3-rpm",
                "python3-libdnf5", "dnf-plugins-core", "dnf5-plugins", "rpm-build", "yum"},
+    "gentoo": {"sys-apps/portage", "app-portage/gentoolkit", "app-portage/portage-utils", "app-admin/eselect",
+               "sys-apps/pkgcore", "app-portage/eix", "app-portage/elogv"},
 }
 PM_PATHS = {
     "arch": ("/usr/share/libalpm/", "/etc/pacman.d/", "/usr/share/pacman/", "/etc/makepkg.conf.d/"),
     "fedora": ("/etc/yum.repos.d/", "/etc/pki/rpm-gpg/", "/usr/lib/dnf5/", "/usr/share/dnf5/", "/etc/dnf/",
                "/usr/lib/rpm/", "/usr/libexec/dnf5/"),
+    "gentoo": ("/etc/portage/", "/usr/lib/portage/", "/usr/share/portage/", "/usr/share/eselect/modules/",
+               "/etc/eixrc", "/var/db/repos/"),
 }
 PM_WORDS = {
     "arch": re.compile(r"\b(pacman|AUR|Arch ?Linux|makepkg|libalpm|ALPM|PKGBUILDs?)\b", re.I),
     "fedora": re.compile(r"\b(dnf5?|yum|RPMs?|rpmnew|rpmsave|Fedora|COPR|RPM ?Fusion)\b"),
+    "gentoo": re.compile(r"\b(Portage|emerge|ebuilds?|Gentoo|eselect|overlays? for Portage|vdb)\b"),
 }
-FAMILY_NAMES = {"arch": "Arch Linux", "fedora": "Fedora"}
+FAMILY_NAMES = {"arch": "Arch Linux", "fedora": "Fedora", "gentoo": "Gentoo"}
 
 
 def distro_signals(family: str, name: str, description: str, depends: list[str], paths: list[str]) -> list[str]:

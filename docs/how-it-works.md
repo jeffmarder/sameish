@@ -43,13 +43,19 @@ Your normal OpenSSH config applies; agent forwarding is off.
   database. A match where the package's own program is missing is reported as a
   "possible" match, not a full one. Packages that aren't installed on the other
   machine at all are looked up in the other machine's repositories (see below).
+  Between Gentoo and another distribution, "the same name" sets the category aside
+  (`helix` = `app-editors/helix`). It is only a possible match in Gentoo's library
+  categories (`dev-python/black` is Arch's `python-black`) or when several categories
+  have the name; system user and group packages (`acct-user/dnsmasq`) never match.
 
 ## What `inspect` does
 
 On Arch it runs only `pacman -Qii`, `pacman -Qqm` and `pacman -Ql` and reads
 `/var/log/pacman.log`. On Fedora (conventional, not rpm-ostree) it runs only `rpm -qa`
 queries, `rpm -Va --configfiles` and `dnf history list/info --json`, and reads dnf5's
-`packages.toml`. All commands run with `LC_ALL=C`. It also reads `/etc` metadata. It never reads file contents, follows symlinks, crosses
+`packages.toml`. On Gentoo it runs nothing: it reads Portage's installed-package database
+(`/var/db/pkg`) and your world set (`/var/lib/portage/world`, plus the user sets named in
+`world_sets`). All commands run with `LC_ALL=C`. It also reads `/etc` metadata. It never reads file contents, follows symlinks, crosses
 filesystem/btrfs subvolume boundaries, or enters `.snapshots`/`.git`/Timeshift
 directories.
 
@@ -62,6 +68,14 @@ directories.
   from third-party repositories (from dnf history) play the role of foreign packages;
   config changes from `rpm -V`, keeping content changes, permission-only changes,
   unreadable files and truly missing files apart.
+- **Gentoo equivalents**: the world set is exactly the packages you asked for, so there is
+  no guessing from history; everything else (including the profile's `@system` set) counts
+  as a dependency. Packages are named `category/name` (`app-editors/helix`); a package
+  installed in several slots is one item. Packages from an overlay (`guru`, `local`) play
+  the role of foreign packages. Every package file under `/etc` is checked against the
+  checksum Portage recorded when installing it (Portage records the shipped file's checksum
+  even when it wrote the new version as `._cfg0000_NAME`), and `._cfg0000_NAME` files are
+  listed as updates waiting for `etc-update` or `dispatch-conf`.
 - **Provenance from package history**: on Arch, installer runs are recognised by
   targeting another root (`-r /mnt`). On Fedora, leading image-build or installer
   transactions in dnf history play that role, and only install-type commands count
@@ -173,7 +187,8 @@ are ambiguous (`noto-fonts-cjk` → several Fedora font packages). Confirm them 
   `sameish equivalences` lists them; `--forget` removes one.
 
 Confirmations live in `$XDG_STATE_HOME/sameish/equivalences.json`, per distribution rather
-than per machine, so they apply to every Arch/Fedora pair. They override guessing in
+than per machine, so they apply to every pair of those distributions (Gentoo names include
+the category: `sameish same arch:helix gentoo:app-editors/helix`). They override guessing in
 compare, availability, plan and apply. They're a record of your decisions; nothing is
 shipped or inferred.
 
@@ -405,8 +420,12 @@ time:
 
 ## Known limitations
 
-- Arch and conventional Fedora only. Other distributions (and rpm-ostree systems) get
+- Arch, conventional Fedora and Gentoo only. Other distributions (and rpm-ostree systems) get
   home discovery only.
+- Gentoo: inventory and comparison only so far. Nothing is installed, removed or marked
+  there yet (the plan says so), packages aren't looked up in its repositories, and there's
+  no package history (`/var/log/emerge.log` is usually readable by the `portage` group only).
+  OpenRC services aren't inspected.
 - Runs unprivileged: root-only files are reported as unknown.
 - Owned `/etc` files outside package backup lists are not checked (`pacman -Qkk` is not run).
 - Provenance needs an intact `/var/log/pacman.log` that begins with the installation;

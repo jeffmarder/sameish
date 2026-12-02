@@ -75,6 +75,15 @@ def test_cli_same(capsys):
     assert main(["same", "arch:x"]) == 2
 
 
+def test_cli_same_with_gentoo():
+    assert main(["same", "arch:helix", "gentoo:app-editors/helix"]) == 0
+    assert main(["same", "arch:helix", "fedora:helix"]) == 0
+    assert Equivalences.load().lookup("gentoo", "app-editors/helix", "arch") == ["helix"]
+    assert main(["same", "gentoo:--ask/x", "arch:helix"]) == 2  # not a Gentoo package name
+    assert main(["same", "arch:helix", "--forget"]) == 0  # one side: against every other family
+    assert Equivalences.load().records == []
+
+
 def test_server_equivalence_and_search():
     from test_web import TOKEN, call
     import threading

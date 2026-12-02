@@ -77,6 +77,9 @@ ETC_RULES: tuple[Rule, ...] = (
     Rule("/etc/subuid-", C.GENERATED, "shadow-utils backup"),
     Rule("/etc/subgid-", C.GENERATED, "shadow-utils backup"),
     Rule("/etc/cups/*.O", C.GENERATED, "CUPS automatic backup"),
+    # Gentoo: rewritten by other packages' install scripts (sgml-catalog-r1 eclass, DocBook ebuilds).
+    Rule("/etc/sgml/catalog", C.GENERATED, "SGML catalog rebuilt when DocBook packages are installed"),
+    Rule("/etc/sgml/sgml-docbook.cat", C.GENERATED, "SGML catalog rebuilt when DocBook packages are installed"),
     Rule("/etc/cups/subscriptions.conf", C.GENERATED, "CUPS runtime state"),
     Rule("/etc/.pwd.lock", C.GENERATED, "account database lock"),
     Rule("/etc/ld.so.cache", C.GENERATED, "linker cache"),

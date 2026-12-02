@@ -38,7 +38,7 @@ def test_unsupported_os(tmp_path):
     runner = FixtureRunner({}, tools=set())
     inv = inspect(runner, root=tmp_path, machine="x86_64")
     assert inv.resources == []
-    assert any("Arch and Fedora only" in w for w in inv.warnings)
+    assert any("Arch, Fedora and Gentoo only" in w for w in inv.warnings)
     assert runner.calls == []
 
 

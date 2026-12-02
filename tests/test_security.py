@@ -342,3 +342,30 @@ def test_file_choice_is_checked_by_the_server_not_the_page(server):
     assert status == 400
     data = json.loads(call(f"{server}/api/session")[1])
     assert next(i for i in data["items"] if i["key"] == "home:~/.config/htop")["sub_decisions"] == 0
+
+
+def test_gentoo_package_names_cant_become_options_or_paths():
+    from sameish.equivalence import _valid
+    from sameish.machine import SAFE_ATOM, SAFE_NAME
+
+    assert SAFE_ATOM.match("app-editors/helix") and SAFE_ATOM.match("dev-libs/libsigc++")
+    for bad in ("-a/b", "a/-b", "../etc", "a/b/c", "a/b c", "a/b;rm", "/etc", "a/", "a/b\n"):
+        assert not SAFE_ATOM.match(bad), bad
+    assert not SAFE_NAME.match("app-editors/helix")  # a "/" never passes as a plain name
+    rec = lambda fam, n: {"a": {"family": "arch", "names": ["helix"]}, "b": {"family": fam, "names": [n]}}  # noqa: E731
+    assert _valid(rec("gentoo", "app-editors/helix"))
+    assert not _valid(rec("gentoo", "--ask/x")) and not _valid(rec("fedora", "app-editors/helix"))
+
+
+def test_name_checks_reject_a_trailing_newline():
+    """Python's "$" also matches before a final newline: every name check must reject "name\\n"."""
+    from sameish.machine import SAFE_ATOM, SAFE_NAME
+    from sameish.providers import dconf, flatpak
+    from sameish.providers.portage import split_pf
+    from sameish.transport import _HOST
+
+    for pattern, good in ((SAFE_NAME, "fzf"), (SAFE_ATOM, "app-editors/helix"), (flatpak.APP_ID, "org.gimp.GIMP"),
+                          (flatpak.BRANCH, "stable"), (flatpak.REMOTE, "flathub"), (flatpak.ARCH, "x86_64"),
+                          (dconf.DIR, "/org/gnome/"), (dconf.KEY, "font-name"), (_HOST, "desktop")):
+        assert pattern.match(good) and not pattern.match(good + "\n"), pattern.pattern
+    assert split_pf("helix-25.07.1\n") is None

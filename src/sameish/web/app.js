@@ -75,7 +75,7 @@ function sideOf(item) {
   return m ? m[1] : null;
 }
 
-const FAMILY = { arch: "Arch Linux", fedora: "Fedora" };
+const FAMILY = { arch: "Arch Linux", fedora: "Fedora", gentoo: "Gentoo" };
 
 function reconcilability(item) {
   const status = (item.detail.availability && item.detail.availability.status) || "unknown";

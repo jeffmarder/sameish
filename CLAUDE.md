@@ -1,6 +1,6 @@
 # Sameish: notes for coding agents
 
-Sameish compares Linux machines (Arch and conventional Fedora today) and lets the user
+Sameish compares Linux machines (Arch, conventional Fedora and Gentoo today) and lets the user
 reconcile packages, `/etc` config, services, home settings and GNU Stow links. It
 compares machine to machine, and nothing is ever declared up front. The user just uses
 their machines, then makes them **same-ish** when they feel like it. Read
@@ -30,8 +30,9 @@ CI (`.github/workflows/ci.yml`) runs ruff and the tests on Python 3.12 and 3.13.
   the package be zipped and streamed over SSH to run on a peer without installing
   anything (`transport.py`). Don't add runtime dependencies.
 - **Inspection:**
-  - `providers/` holds `pacman.py`, `rpm.py`, `pacmanlog.py` and `dnfhistory.py`
-    (provenance: installer vs user), plus `flatpak.py` and `dconf.py` (any distribution);
+  - `providers/` holds `pacman.py`, `rpm.py` and `portage.py` (Gentoo: reads the installed-package
+    database and the world set, runs nothing), `pacmanlog.py` and `dnfhistory.py` (provenance:
+    installer vs user), plus `flatpak.py` and `dconf.py` (any distribution);
   - `etcscan.py`, `homescan.py` and `rules.py` handle discovery and the built-in rules;
   - `snapshot.py` saves a machine to one file and serves it back as a read-only machine;
     `stowexit.py` replaces a Stow package's links with copies.

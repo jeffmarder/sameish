@@ -27,8 +27,8 @@ from ..runner import Runner
 C = Classification
 
 # A dconf directory as Sameish names it: "/a/b/c/". Stricter than dconf's own rules.
-DIR = re.compile(r"^/(?:(?!\.+/)[A-Za-z0-9_.:-]+/)+$")  # no "." or ".." components
-KEY = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+DIR = re.compile(r"^/(?:(?!\.+/)[A-Za-z0-9_.:-]+/)+\Z")  # no "." or ".." components
+KEY = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 MAX_VALUE = 64 * 1024
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 

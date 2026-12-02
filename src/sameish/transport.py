@@ -37,7 +37,7 @@ def remote_command(args: list[str]) -> str:
     return "sh -c " + shlex.quote(script)
 
 
-_HOST = re.compile(r"^[A-Za-z0-9_.@:\[\]%-]+$")
+_HOST = re.compile(r"^[A-Za-z0-9_.@:\[\]%-]+\Z")
 
 
 class TransportError(RuntimeError):

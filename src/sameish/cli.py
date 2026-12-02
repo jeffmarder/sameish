@@ -435,8 +435,10 @@ def _same(args) -> int:
 
     fam, names = parse(args.first)
     if args.forget:
-        others = {"arch": "fedora", "fedora": "arch"}
-        removed = eqv.forget(fam, names, parse(args.second)[0] if args.second else others.get(fam, ""))
+        from .equivalence import FAMILIES
+
+        others = [parse(args.second)[0]] if args.second else sorted(FAMILIES - {fam})
+        removed = any([eqv.forget(fam, names, o) for o in others])
         eqv.save()
         print("forgotten" if removed else "nothing to forget")
         return 0

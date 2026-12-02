@@ -14,7 +14,7 @@ from typing import Any
 from .machine import Machine
 from .session import Item
 
-FAMILY_LABEL = {"arch": "Arch Linux", "fedora": "Fedora"}
+FAMILY_LABEL = {"arch": "Arch Linux", "fedora": "Fedora", "gentoo": "Gentoo"}
 
 
 def other(side: str) -> str:

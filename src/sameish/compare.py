@@ -211,10 +211,42 @@ def _meaningful_url(u: str) -> bool:
     return "/" in u and len(u.split("/", 1)[1]) > 1
 
 
+# Gentoo categories of language libraries: dev-python/black is Arch's python-black, not a program
+# called black, so a match on the bare name there is only "possible".
+LIBRARY_CATEGORIES = {"dev-python", "dev-perl", "perl-core", "dev-ruby", "dev-lua", "dev-haskell", "dev-ml",
+                      "dev-php", "dev-R", "dev-java", "dev-go", "dev-nodejs", "dev-elixir", "dev-erlang",
+                      "dev-tcltk", "dev-scheme", "dev-lisp", "dev-raku", "dev-octave"}
+# Gentoo packages that are never the software itself: system users and groups (acct-user/dnsmasq),
+# and virtual packages that stand for "any of several".
+NOT_SOFTWARE_CATEGORIES = {"acct-user", "acct-group", "virtual"}
+
+
+def bare_name(name: str) -> str:
+    """A package's name without a Gentoo category: app-editors/helix -> helix."""
+    return name.rsplit("/", 1)[-1]
+
+
+def _same_bare_name(name: str, other: dict[str, dict[str, Any]]) -> PackageMatch | None:
+    """Across a Gentoo machine and another: the same name once the category is set aside."""
+    b = bare_name(name)
+    found = sorted(c for c in other if c != name and bare_name(c) == b and ("/" in c) != ("/" in name)
+                   and c.split("/", 1)[0] not in NOT_SOFTWARE_CATEGORIES)
+    if not found:
+        return None
+    gentoo = [x for x in (name, *found) if "/" in x]
+    if len(found) == 1 and not any(x.split("/", 1)[0] in LIBRARY_CATEGORIES for x in gentoo):
+        return PackageMatch(name, "same-name", found, ["same package name, apart from the Gentoo category"])
+    why = "same name, but a Gentoo library category" if len(found) == 1 else "same name in several Gentoo categories"
+    return PackageMatch(name, "possible", found, [why])
+
+
 def match_package(name: str, entry: dict[str, Any], other: dict[str, dict[str, Any]]) -> PackageMatch:
     """Find what provides `name` (indexed on its own machine as entry) among other's installed packages."""
     if name in other:
         return PackageMatch(name, "same-name", [name], ["same package name"])
+    by_name = _same_bare_name(name, other)
+    if by_name is not None and by_name.status == "same-name":
+        return by_name
     bins, apps = set(entry.get("bins", [])), set(entry.get("apps", []))
     url = normalize_url(entry.get("url", ""))
     url_ok = _meaningful_url(url)
@@ -228,24 +260,25 @@ def match_package(name: str, entry: dict[str, Any], other: dict[str, dict[str, A
             score = max(score, 80)
             why.append("app " + ", ".join(sorted(shared_apps)[:2]))
         if shared_bins:
-            primary = name in shared_bins or any(b in cand for b in shared_bins)
+            primary = bare_name(name) in shared_bins or any(b in bare_name(cand) for b in shared_bins)
             score = max(score, 90 if same_url else 70 if primary else 40)
             why.append("runs " + ", ".join(sorted(shared_bins)[:3]))
         if same_url:
             from .repo import related_names
-            score = max(score, 75 if related_names(name, cand) else 60)
+            score = max(score, 75 if related_names(bare_name(name), bare_name(cand)) else 60)
             why.append("same upstream")
         if score:
             scored[cand] = (score, why)
     if not scored:
-        return PackageMatch(name, "missing")
+        return by_name or PackageMatch(name, "missing")
     best = max(v[0] for v in scored.values())
     top = sorted(c for c, v in scored.items() if v[0] == best)
     evidence = sorted({w for c in top for w in scored[c][1]})
     status = "other-name" if best >= 70 else "possible"
     # A package's own program (named after it) must be present for a full match: Arch's `kate`
     # also ships kwrite, but kwrite alone on the other machine is not kate.
-    own = {b for b in bins if b == name} | {a for a in apps if a.removesuffix(".desktop").rsplit(".", 1)[-1] == name}
+    short = bare_name(name)
+    own = {b for b in bins if b == short} | {a for a in apps if a.removesuffix(".desktop").rsplit(".", 1)[-1] == short}
     if own and status == "other-name":
         found = set().union(*(set(other[c].get("bins", [])) | set(other[c].get("apps", [])) for c in top))
         if not own & found:

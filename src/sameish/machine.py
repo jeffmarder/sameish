@@ -34,7 +34,9 @@ C = Classification
 RAW_FILE_LIMIT = 4 * 1024 * 1024
 RAW_TOTAL_LIMIT = 32 * 1024 * 1024
 # Package, unit and Stow package names; never starting with "-" so they can't be read as options.
-SAFE_NAME = re.compile(r"^[A-Za-z0-9@_+][A-Za-z0-9@._+:-]*$")
+SAFE_NAME = re.compile(r"^[A-Za-z0-9@_+][A-Za-z0-9@._+:-]*\Z")
+# A Gentoo package, category/name (PMS 3.1.1-3.1.2): never starting with "-" either.
+SAFE_ATOM = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9+_.-]*/[A-Za-z0-9_][A-Za-z0-9+_-]*\Z")
 PRIVATE_KEY = re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 
 
@@ -222,7 +224,7 @@ def probe(requests: list[dict[str, Any]], home: Path, root: Path = Path("/"),
         kind = req.get("kind")
         if kind == "os":
             out.append({"family": family, "id": osr.get("ID"),
-                        "tools": {t: runner.which(t) is not None for t in ("pacman", "dnf", "sudo", "stow", "systemctl", "flatpak")}})
+                        "tools": {t: runner.which(t) is not None for t in ("pacman", "dnf", "emerge", "sudo", "stow", "systemctl", "flatpak")}})
         elif kind == "query":
             from .repo import query
             out.append(query(family, runner, str(req.get("text", ""))[:200], refresh_metadata))

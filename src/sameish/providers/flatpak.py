@@ -28,10 +28,10 @@ C = Classification
 INSTALLATIONS = ("user", "system")
 # Same rules as flatpak's own (common/flatpak-ref-utils.c), or stricter: 3+ elements, "-" only in
 # the last one, nothing starts with a digit; never a leading "-" anywhere.
-APP_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+\.[A-Za-z_][A-Za-z0-9_-]*$")
-BRANCH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
-REMOTE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
-ARCH = re.compile(r"^[A-Za-z0-9_]+$")
+APP_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+\.[A-Za-z_][A-Za-z0-9_-]*\Z")
+BRANCH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
+REMOTE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
+ARCH = re.compile(r"^[A-Za-z0-9_]+\Z")
 MAX_NAME = 255
 MAX_URL = 2048
 
