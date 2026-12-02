@@ -300,3 +300,29 @@ def test_peer_package_history_is_held_to_the_shapes_sameish_makes():
     ):
         with pytest.raises(InventoryError):
             validate(dict(copy.deepcopy(base), history=bad), "peer")
+
+
+def test_a_fifo_in_home_never_hangs_or_is_read(tmp_path):
+    """Opening a FIFO for reading blocks until a writer appears: a FIFO planted in a config folder
+    must be skipped, not opened, by the scan (and fingerprint_file refuses it outright)."""
+    import threading
+
+    from sameish.homescan import fingerprint_file, scan_home
+
+    home = tmp_path / "h"
+    app = home / ".config" / "app"
+    app.mkdir(parents=True)
+    (app / "config.toml").write_text("x = 1\n")
+    os.mkfifo(app / "trap")
+    result = {}
+    t = threading.Thread(target=lambda: result.update(scan=scan_home(home, root=tmp_path / "root")), daemon=True)
+    t.start()
+    t.join(10)
+    if t.is_alive():
+        with open(app / "trap", "wb"):  # release the blocked reader so the test process can exit
+            pass
+        pytest.fail("scan blocked on a FIFO")
+    res = next(r for r in result["scan"].resources if r.id == "~/.config/app")
+    assert set(res.attrs["contents"]) == {"config.toml"} and res.attrs["contents_partial"] is False
+    with pytest.raises(OSError):
+        fingerprint_file(app / "trap", os.lstat(app / "trap"))

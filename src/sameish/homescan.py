@@ -241,6 +241,9 @@ def fingerprint_file(path: Path, st: os.stat_result) -> str:
             return "link:" + os.readlink(path)
         except OSError:
             return "link:?"
+    if not stat.S_ISREG(st.st_mode):
+        # Opening a FIFO blocks and a socket can't be opened at all: never read either.
+        raise OSError(f"not a regular file: {path}")
     if st.st_size > DIGEST_SIZE_LIMIT:
         return f"size:{st.st_size}"
     return "sha256:" + _sha256(path)
@@ -316,6 +319,8 @@ def _summarise(ctx: _Ctx, top: Path) -> _DirSummary:
                     s.managed.append((Path(entry.path), target))
                     _fingerprint_managed(ctx, top, Path(entry.path), s)
                     continue
+            if not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+                continue  # sockets, FIFOs, device nodes: runtime plumbing, not settings
             s.newest = st.st_mtime if s.newest is None else max(s.newest, st.st_mtime)
             if stat.S_ISDIR(st.st_mode):
                 if entry.name in SKIP_DIR_NAMES or st.st_dev != ctx.dev:

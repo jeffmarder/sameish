@@ -181,3 +181,24 @@ def test_links_outside_home_or_through_symlinks_are_not_followed(fake_home, tmp_
     (home / ".config" / "x.conf").symlink_to(outside / "x.conf")
     from sameish.homescan import stow_target
     assert stow_target(home, home / ".config" / "x.conf") is None
+
+
+def test_sockets_in_a_config_dir_are_ignored_not_partial(tmp_path, monkeypatch):
+    """An app's runtime socket next to its config (herdr does this) is noise: it must not make the
+    folder 'not fingerprinted completely', which blocks copying it."""
+    import socket
+
+    home = tmp_path / "h"
+    app = home / ".config" / "app"
+    app.mkdir(parents=True)
+    (app / "config.toml").write_text("x = 1\n")
+    monkeypatch.chdir(app)  # AF_UNIX paths are short: bind by relative name
+    sock = socket.socket(socket.AF_UNIX)
+    try:
+        sock.bind("app.sock")
+        res = next(r for r in scan_home(home, root=tmp_path / "root").resources if r.id == "~/.config/app")
+    finally:
+        sock.close()
+    assert res.attrs["contents_partial"] is False
+    assert set(res.attrs["contents"]) == {"config.toml"}
+    assert res.attrs["files"] == 1
