@@ -166,9 +166,10 @@ def read_vdb(root: Path) -> tuple[list[InstalledPackage], list[str]]:
     return packages, problems
 
 
-def read_selected(root: Path) -> tuple[set[str] | None, list[str]]:
-    """The packages you asked for: world plus the packages of user sets in world_sets.
-    None if world is unreadable. Also returns notes on what couldn't be read."""
+def read_selected(root: Path) -> tuple[dict[str, list[str]] | None, list[str]]:
+    """The packages you asked for, each with where: "world" (the world file) and/or the user
+    sets in world_sets ("@desktop"). None if world is unreadable. Also returns notes on what
+    couldn't be read."""
     notes: list[str] = []
     try:
         names, bad = parse_world((root / WORLD).read_text(errors="replace"))
@@ -179,6 +180,7 @@ def read_selected(root: Path) -> tuple[set[str] | None, list[str]]:
     if bad:
         notes.append(f"/{WORLD}: {len(bad)} entr{'y' if len(bad) == 1 else 'ies'} not understood: "
                      + ", ".join(bad[:3]))
+    selected: dict[str, list[str]] = {n: ["world"] for n in names}
     try:
         sets = [s for s in (root / WORLD_SETS).read_text(errors="replace").split() if _SET.match(s)]
     except OSError:
@@ -189,10 +191,34 @@ def read_selected(root: Path) -> tuple[set[str] | None, list[str]]:
         except OSError:
             notes.append(f"set {s} is selected but not defined in /{USER_SETS}; its packages count as dependencies")
             continue
-        names |= members
+        for n in members:
+            selected.setdefault(n, []).append(s)
         if bad:
             notes.append(f"set {s}: {len(bad)} entr{'y' if len(bad) == 1 else 'ies'} not understood")
-    return names, notes
+    return selected, notes
+
+
+def world_state(root: Path, names: list[str]) -> dict[str, dict[str, bool]]:
+    """For each category/name: is it installed, and is it in the world file itself? (For
+    checking what an emerge command actually did.)"""
+    from ..machine import SAFE_ATOM
+
+    try:
+        world, _ = parse_world((root / WORLD).read_text(errors="replace"))
+    except OSError:
+        world = None
+    out: dict[str, dict[str, bool]] = {}
+    for name in names[:200]:
+        if not isinstance(name, str) or not SAFE_ATOM.match(name):
+            continue
+        cat, pn = name.split("/", 1)
+        try:
+            entries = os.listdir(root / VDB / cat)
+        except OSError:
+            entries = []
+        installed = any((split_pf(e) or ("",))[0] == pn for e in entries if not e.startswith("-MERGING-"))
+        out[name] = {"installed": installed, "in_world": None if world is None else name in world}
+    return out
 
 
 def _md5(path: Path) -> str:
@@ -255,7 +281,7 @@ def collect(root: Path) -> ProviderResult:
     return out
 
 
-def _package_resources(out: ProviderResult, packages: list[InstalledPackage], selected: set[str] | None,
+def _package_resources(out: ProviderResult, packages: list[InstalledPackage], selected: dict[str, list[str]] | None,
                        notes: list[str]) -> None:
     counts = {"installed": len(packages), "explicit": 0, "dependency": 0, "unknown_reason": 0, "foreign": 0}
     by_atom: dict[str, list[InstalledPackage]] = {}
@@ -276,7 +302,10 @@ def _package_resources(out: ProviderResult, packages: list[InstalledPackage], se
             counts["unknown_reason"] += 1
         elif atom in selected:
             classification, status = C.SELECTED, "explicit"
-            evidence.append("in your world set (/var/lib/portage/world)")
+            attrs["selected_via"] = selected[atom]
+            for via in selected[atom]:
+                evidence.append("in your world set (/var/lib/portage/world)" if via == "world"
+                                else f"in your {via} set (/etc/portage/sets/{via[1:]})")
             counts["explicit"] += 1
         elif foreign:
             classification, status = C.CANDIDATE, "dependency"

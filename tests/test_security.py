@@ -449,3 +449,11 @@ def test_a_peer_cant_make_a_keyword_write_ready_with_a_strange_answer():
         by = {(o.kind, o.item): o for o in plan.ops}
         assert by[("keywords-accept", "package:krita")].status != "ready"
         assert by[("package-install", "package:krita")].status != "ready"
+
+
+def test_portage_state_probe_names_cant_walk_out_of_the_package_database(tmp_path):
+    from sameish.providers.portage import world_state
+
+    (tmp_path / "var/db/pkg/app-misc/screen-5.0").mkdir(parents=True)
+    (tmp_path / "etc").mkdir()
+    assert world_state(tmp_path, ["../../etc", "app-misc/../../etc", "app-misc/screen/..", "/etc/x", 5]) == {}

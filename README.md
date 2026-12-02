@@ -197,7 +197,7 @@ Sameish is young and opinionated. It's built for one person's real workflow (an 
 laptop and a Fedora desktop) and is now shared in case it's useful to you.
 
 - **Distributions:** Arch Linux, conventional Fedora (not rpm-ostree/Silverblue) and Gentoo
-  (packages are installed there with emerge; not yet removed or marked).
+  (packages are installed, removed and marked there through emerge).
   Home settings are compared on any distribution.
 - **Two machines at a time.** Three machines work as pairs.
 - **Settings:** the top level of `~/.config` and your dotfiles. App defaults can't be

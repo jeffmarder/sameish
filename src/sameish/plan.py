@@ -142,6 +142,7 @@ def build_plan(cmp, items: list[Item], decisions: dict[str, dict[str, Any]], inv
     _resolve_packages(plan, pkg_requests, inv, machines, refresh_metadata, equivalences)
     _block_read_only(plan, machines)
     _unsupported_package_managers(plan, inv)
+    _gentoo_package_changes(plan, inv)
     _probe_keywords(plan, machines)
     _probe_units_and_stow(plan, machines)
     _probe_flatpak(plan, machines, refresh_metadata)
@@ -200,10 +201,35 @@ def _plan_package(plan: Plan, item: Item, src: str, inv, pkg_requests) -> None:
                                                     "family": _family(inv[chosen_side])}))
 
 
-# apply._command has commands for these only. Gentoo removal (deselect, then depclean) and
-# marking still need a design.
+# apply._command has commands for these only.
 PACKAGE_COMMAND_FAMILIES = {"package-install": {"arch", "fedora", "gentoo"},
-                            "package-remove": {"arch", "fedora"}, "package-mark": {"arch", "fedora"}}
+                            "package-remove": {"arch", "fedora", "gentoo"},
+                            "package-mark": {"arch", "fedora", "gentoo"}}
+
+
+def _gentoo_package_changes(plan: Plan, inv) -> None:
+    """Removing or deselecting on Gentoo only touches the world file: a package you chose through
+    one of your sets (@desktop) would stay, so that's left to you. Says what removal leaves."""
+    for op in plan.ops:
+        if op.status != "ready" or op.kind not in ("package-remove", "package-mark"):
+            continue
+        if (op.params.get("family") or _family(inv[op.target])) != "gentoo":
+            continue
+        if op.kind == "package-mark" and op.params.get("reason") == "explicit":
+            continue  # adding to the world file: nothing to check
+        res = next((r for r in inv[op.target].get("resources", []) if r.get("kind") == "package"
+                    and r.get("id") in op.params.get("names", [])), None)
+        via = (res or {}).get("attrs", {}).get("selected_via")
+        if not isinstance(via, list) or not via:
+            op.status, op.reason = "needs-review", "couldn't tell whether it's in your world file or one of your sets"
+            continue
+        sets = [v for v in via if v != "world"]
+        if sets:
+            files = ", ".join(f"/etc/portage/sets/{str(v)[1:]}" for v in sets)
+            op.status = "needs-review"
+            op.reason = f"chosen through your {', '.join(map(str, sets))} set: remove it from {files} yourself"
+        elif op.kind == "package-remove":
+            op.summary += " (only if nothing else needs it; its dependencies stay installed)"
 _VERB = {"package-install": "install", "package-remove": "remove", "package-mark": "mark"}
 
 

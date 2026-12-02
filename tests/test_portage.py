@@ -166,28 +166,107 @@ def test_catalogs_rewritten_by_other_packages_are_not_yours(tmp_path):
     assert (cfg.status, cfg.classification) == ("modified", C.GENERATED)
 
 
-def test_installs_on_gentoo_use_emerge_and_removals_wait(tmp_path):
-    from sameish.apply import command_preview
+def gentoo_pair(*resources):
+    left = {"schema": "x", "host": {"os": {"ID": "arch"}, "machine_key": "a", "hostname": "arch"}, "resources": []}
+    right = {"schema": "x", "host": {"os": {"ID": "gentoo"}, "machine_key": "g", "hostname": "gen"},
+             "resources": [{"kind": "package", "id": atom, "attrs": {"selected_via": via}} for atom, via in resources]}
+    return left, right
+
+
+class Live:  # a live machine that answers what emerge left behind
+    def __init__(self, state=None):
+        self.state, self.ran = state or {}, []
+
+    def probe(self, requests, refresh_metadata=False):
+        return [self.state]
+
+    def run_interactive(self, argv, privileged):
+        self.ran.append(argv)
+        return 0
+
+
+def gentoo_plan(items, *resources):
     from sameish.compare import compare
     from sameish.plan import build_plan
+
+    left, right = gentoo_pair(*resources)
+    return build_plan(compare(left, right), items, {}, {"left": left, "right": right}, {"left": Live(), "right": Live()})
+
+
+def item(key, state, left=None, right=None, **detail):
     from sameish.session import Item
+    return Item(key=key, area="package", title=key.split(":", 1)[1], state=state, left=left, right=right,
+                view="planned", decision={"action": "use", "source": "a"}, detail=detail)
 
-    left = {"schema": "x", "host": {"os": {"ID": "arch"}, "machine_key": "a", "hostname": "arch"}, "resources": []}
-    right = {"schema": "x", "host": {"os": {"ID": "gentoo"}, "machine_key": "g", "hostname": "gen"}, "resources": []}
-    cmp = compare(left, right)
-    install = Item(key="package:fzf", area="package", title="fzf", state="only-left", left={"chosen": "fzf"},
-                   right=None, view="planned", decision={"action": "use", "source": "a"},
-                   detail={"availability": {"status": "same-name", "candidates": ["app-shells/fzf"],
-                                            "family": "gentoo", "keywords": "stable"}})
-    remove = Item(key="package:app-misc/screen", area="package", title="app-misc/screen", state="only-right",
-                  left=None, right={"chosen": "app-misc/screen"}, view="planned", decision={"action": "use", "source": "a"})
 
-    class Live:  # a live machine; nothing in these ops probes it
-        pass
+def test_installs_and_removals_on_gentoo_use_emerge():
+    from sameish.apply import command_preview
 
-    plan = build_plan(cmp, [install, remove], {}, {"left": left, "right": right}, {"left": Live(), "right": Live()})
+    plan = gentoo_plan([
+        item("package:fzf", "only-left", left={"chosen": "fzf"},
+             availability={"status": "same-name", "candidates": ["app-shells/fzf"], "family": "gentoo", "keywords": "stable"}),
+        item("package:app-misc/screen", "only-right", right={"chosen": "app-misc/screen"}),
+    ], ("app-misc/screen", ["world"]))
     ops = {o.kind: o for o in plan.ops}
     assert ops["package-install"].status == "ready"
     assert command_preview(ops["package-install"]) == "sudo emerge --ask --noreplace -- app-shells/fzf"
     assert any("compiled" in n for n in plan.notes)
-    assert ops["package-remove"].status == "unsupported" and "can't remove packages on Gentoo yet" in ops["package-remove"].reason
+    rm = ops["package-remove"]
+    assert rm.status == "ready" and rm.destructive  # still opt-in, like every removal
+    assert command_preview(rm) == "sudo emerge --ask --depclean -- app-misc/screen"
+    assert "only if nothing else needs it; its dependencies stay installed" in rm.summary
+
+
+def test_a_package_chosen_through_your_set_is_left_to_you():
+    plan = gentoo_plan([item("package:app-misc/screen", "only-right", right={"chosen": "app-misc/screen"})],
+                       ("app-misc/screen", ["world", "@desktop"]))
+    (op,) = plan.ops
+    assert op.status == "needs-review" and "/etc/portage/sets/desktop" in op.reason
+    plan = gentoo_plan([item("package:app-misc/screen", "only-right", right={"chosen": "app-misc/screen"})],
+                       ("app-misc/screen", None))  # an inventory that doesn't say: never guessed
+    assert plan.ops[0].status == "needs-review"
+
+
+def test_marking_on_gentoo_edits_the_world_file_through_emerge():
+    from sameish.apply import command_preview
+
+    plan = gentoo_plan([
+        item("package:git", "dependency-on-right", left={"chosen": "git"}, right={"installed": ["dev-vcs/git"]},
+             candidates=["dev-vcs/git"]),
+    ])
+    assert command_preview(plan.ops[0]) == "sudo emerge --ask --noreplace -- dev-vcs/git"
+    from sameish.session import Item
+    deselect = Item(key="package:app-misc/screen", area="package", title="app-misc/screen", state="dependency-on-left",
+                    left={"installed": ["screen"]}, right={"chosen": "app-misc/screen"}, view="planned",
+                    decision={"action": "use", "source": "a"}, detail={"candidates": ["screen"]})
+    plan = gentoo_plan([deselect], ("app-misc/screen", ["world"]))
+    (op,) = plan.ops
+    assert op.status == "ready" and command_preview(op) == "sudo emerge --ask --deselect -- app-misc/screen"
+
+
+def test_emerge_keeping_a_package_is_a_failure_not_success(tmp_path):
+    from sameish.apply import apply_plan
+
+    rm = item("package:app-misc/screen", "only-right", right={"chosen": "app-misc/screen"})
+    plan = gentoo_plan([rm], ("app-misc/screen", ["world"]))
+    kept = Live({"app-misc/screen": {"installed": True, "in_world": True}})
+    (out,) = apply_plan(plan, {"left": Live(), "right": kept}, allow_removals=True, echo=lambda s: None)
+    assert not out.ok and "still installed" in out.message
+    gone = Live({"app-misc/screen": {"installed": False, "in_world": False}})
+    (out,) = apply_plan(plan, {"left": Live(), "right": gone}, allow_removals=True, echo=lambda s: None)
+    assert out.ok and gone.ran == [["emerge", "--ask", "--depclean", "--", "app-misc/screen"]]
+    (out,) = apply_plan(plan, {"left": Live(), "right": Live("nonsense")}, allow_removals=True, echo=lambda s: None)
+    assert not out.ok and "couldn't confirm" in out.message
+
+
+def test_world_state_and_set_membership(gentoo):
+    from sameish.providers.portage import world_state
+
+    assert world_state(gentoo, ["app-editors/helix", "app-misc/screen", "app-misc/none", "../../etc"]) == {
+        "app-editors/helix": {"installed": True, "in_world": True},
+        "app-misc/screen": {"installed": True, "in_world": False},  # chosen through @desktop, not world
+        "app-misc/none": {"installed": False, "in_world": False}}
+    pkgs = {r.id: r for r in collect(gentoo).resources if r.kind == "package"}
+    assert pkgs["app-misc/screen"].attrs["selected_via"] == ["@desktop"]
+    assert pkgs["app-editors/helix"].attrs["selected_via"] == ["world"]
+    assert "in your @desktop set (/etc/portage/sets/desktop)" in pkgs["app-misc/screen"].evidence

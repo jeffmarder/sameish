@@ -232,6 +232,10 @@ def probe(requests: list[dict[str, Any]], home: Path, root: Path = Path("/"),
             from .repo import search
             pkgs = [p for p in req.get("packages", []) if isinstance(p, dict)][:2000]
             out.append(search(family, runner, pkgs, refresh_metadata, root=root))
+        elif kind == "portage-state":
+            from .providers.portage import world_state
+            names = req.get("names")
+            out.append(world_state(root, names if isinstance(names, list) else []))
         elif kind == "keywords-file":
             from .portagerepo import keywords_file_state
             out.append(keywords_file_state(root))

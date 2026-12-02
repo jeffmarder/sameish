@@ -115,6 +115,14 @@ def _command(op: Op, machine: Machine) -> list[str]:
             # the world set, so they count as chosen. --ask shows what will be built first.
             return ["emerge", "--ask", "--noreplace", "--", *names]
         return ["pacman", "-S", "--needed", "--", *names] if family == "arch" else ["dnf", "install", "--", *names]
+    if op.kind == "package-remove" and family == "gentoo":
+        # With package arguments depclean removes only those, only if nothing installed needs
+        # them, and drops them from the world file (Portage's _emerge/actions.py and unmerge.py).
+        return ["emerge", "--ask", "--depclean", "--", *names]
+    if op.kind == "package-mark" and family == "gentoo":
+        if op.params.get("reason") == "explicit":
+            return ["emerge", "--ask", "--noreplace", "--", *names]  # Portage's own advice for "add to world"
+        return ["emerge", "--ask", "--deselect", "--", *names]
     if op.kind == "package-remove":
         return ["pacman", "-Rs", "--", *names] if family == "arch" else ["dnf", "remove", "--", *names]
     if op.kind == "package-mark":
@@ -248,10 +256,35 @@ def _run_command(op: Op, machine: Machine, echo, outcomes, members: list[Op]) ->
     shown = command_preview(op) if op.kind == "keywords-accept" else f"{'sudo ' if op.privileged else ''}{' '.join(cmd)}"
     echo(f"$ {shown}")
     rc = machine.run_interactive(cmd, op.privileged)
-    ok = rc == 0
-    outcomes.extend(Outcome(m, ok, "" if ok else f"exit status {rc}") for m in members)
-    echo("  done" if ok else f"  failed (exit status {rc})")
+    ok, why = rc == 0, "" if rc == 0 else f"exit status {rc}"
+    if ok and op.params.get("family") == "gentoo" and op.kind in ("package-remove", "package-mark"):
+        why = _gentoo_check(op, machine)  # emerge exits 0 when it decides to keep a package
+        ok = not why
+    outcomes.extend(Outcome(m, ok, why) for m in members)
+    echo("  done" if ok else f"  failed ({why})")
     return ok
+
+
+def _gentoo_check(op: Op, machine: Machine) -> str:
+    """What emerge actually did: '' if the package ended up as asked, else why not."""
+    names = op.params.get("names", [])
+    try:
+        (state,) = machine.probe([{"kind": "portage-state", "names": names}])
+    except Exception as exc:
+        return f"couldn't confirm the result: {exc}"
+    problems = []
+    for n in names:
+        st = state.get(n) if isinstance(state, dict) else None
+        if not isinstance(st, dict):
+            problems.append(f"{n}: couldn't confirm the result")
+        elif op.kind == "package-remove" and st.get("installed") is not False:
+            problems.append(f"{n} is still installed (emerge keeps a package that something else needs, "
+                            "or you answered no)")
+        elif op.kind == "package-mark":
+            want = op.params.get("reason") == "explicit"
+            if st.get("in_world") is not want:
+                problems.append(f"{n} is {'still not' if want else 'still'} in the world file")
+    return "; ".join(problems)
 
 
 def _apply_unstow(op: Op, machine: Machine, echo, outcomes) -> bool:

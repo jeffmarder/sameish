@@ -409,6 +409,15 @@ time:
   copy is kept in Sameish's backups. If `package.accept_keywords` is a single file rather
   than a directory, the plan asks you to add the line yourself. Packages with no keyword for
   the machine at all (live ebuilds) still need review.
+- **Gentoo removals and marks** go through emerge, which edits the world file itself:
+  removing is `emerge --ask --depclean -- category/name` (with package names, depclean
+  removes only those, only if nothing installed needs them, and drops them from the world
+  file; its dependencies stay), marking as a dependency is `emerge --ask --deselect`, and
+  marking as chosen is `emerge --ask --noreplace` (both checked in Portage's source). emerge
+  exits successfully even when it decides to keep a package, so Sameish checks the package
+  database and world file afterwards and reports what didn't happen as a failure. A package
+  you chose through one of your sets (`@desktop`) needs review: those commands only edit the
+  world file, so remove it from `/etc/portage/sets/…` yourself.
 - **Packages:** installs are batched into one native command (`pacman -S --needed`
   / `dnf install` / `emerge --ask --noreplace`), run interactively so the package manager's own confirmation and
   sudo prompt appear. Remote commands run over `ssh -t`.
@@ -444,10 +453,10 @@ time:
 
 - Arch, conventional Fedora and Gentoo only. Other distributions (and rpm-ostree systems) get
   home discovery only.
-- Gentoo: packages are installed (`emerge --ask --noreplace`, which adds them to the world
-  set) but not yet removed or marked (the plan says so). Only the package you chose is accepted
-  from the testing branch: if it needs other testing-only packages, emerge stops and lists them.
-  There's
+- Gentoo: only the package you chose is accepted from the testing branch: if it needs other
+  testing-only packages, emerge stops and lists them. Removing a package leaves its
+  dependencies installed (a later `emerge --depclean` of your own removes them). A package
+  you chose through one of your sets is left to you. There's
   no package history (`/var/log/emerge.log` is usually readable by the `portage` group only).
   OpenRC services aren't inspected.
 - Runs unprivileged: root-only files are reported as unknown.
