@@ -87,7 +87,9 @@ program, installed differently, not as two differences.
 ![fd on Arch is installable as fd-find on Fedora](docs/screenshots/package.png)
 
 **Plan, then apply.** Every change is checked against the machine it will run on before you
-confirm. Package managers keep their own confirmation and sudo prompts.
+confirm. Package managers keep their own confirmation and sudo prompts. On Gentoo, emerge is
+asked first, without changing anything, so a masked package or one it would keep shows up in
+the plan with emerge's reason instead of halfway through.
 
 ![The plan: what would change on each machine](docs/screenshots/plan.png)
 
@@ -154,8 +156,8 @@ lists what's inside and prints any single file, for the things you'd rather rest
 
 | Area | What | How |
 |---|---|---|
-| Packages | what *you* chose, not dependencies or what the installer picked | install reasons plus `pacman.log` / dnf history |
-| System config | `/etc` files changed from the package defaults, and files packages don't own | package checksums (`pacman`, `rpm -V`) |
+| Packages | what *you* chose, not dependencies or what the installer picked | install reasons plus `pacman.log` / dnf history; Gentoo's world file |
+| System config | `/etc` files changed from the package defaults, and files packages don't own | package checksums (`pacman`, `rpm -V`, Portage's package database) |
 | Flatpak | installed apps and the remote each came from; your permission overrides | `flatpak list`; installs only from a remote with the same URL; overrides key by key |
 | Services | units you enabled | links in `/etc/systemd` |
 | Home | dotfiles and `~/.config` | content fingerprints; drill-down on demand |
@@ -196,8 +198,8 @@ backups) in `~/.local/state/sameish/`.
 
 ## Status and limits
 
-Sameish is young and opinionated. It's built for one person's real workflow (an Arch
-laptop and a Fedora desktop) and is now shared in case it's useful to you.
+Sameish is young and opinionated. It's built for one person's real workflow (Arch, Fedora
+and Gentoo machines) and is now shared in case it's useful to you.
 
 - **Distributions:** Arch Linux, conventional Fedora (not rpm-ostree/Silverblue) and Gentoo
   (packages are installed, removed and marked there through emerge).
@@ -206,8 +208,11 @@ laptop and a Fedora desktop) and is now shared in case it's useful to you.
 - **Settings:** the top level of `~/.config` and your dotfiles. App defaults can't be
   known in general, so on a single machine most settings are "present"; comparing two
   machines is where differences become meaningful.
-- **Not yet covered:** software installed by other tools (`cargo`, `pipx`, `uv tool`,
-  `mise`), Flatpak app data and system-wide overrides, the rest of `~/.local`.
+- **`/etc` files** are inventoried and saved in snapshots, but not yet compared or changed
+  between machines (services are). That includes Gentoo's Portage settings (USE flags,
+  keywords, masks); Sameish only writes its own testing-branch keywords file.
+- **Not yet covered:** software installed by other tools (Homebrew, `cargo`, `pipx`,
+  `uv tool`, `mise`), Flatpak app data and system-wide overrides, the rest of `~/.local`.
 
 ## More detail
 

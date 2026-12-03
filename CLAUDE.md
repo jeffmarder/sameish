@@ -1,7 +1,8 @@
 # Sameish: notes for coding agents
 
 Sameish compares Linux machines (Arch, conventional Fedora and Gentoo today) and lets the user
-reconcile packages, `/etc` config, services, home settings and GNU Stow links. It
+reconcile packages, Flatpak apps, services, home settings, GSettings and GNU Stow links
+(`/etc` files are inventoried and snapshotted, not yet compared). It
 compares machine to machine, and nothing is ever declared up front. The user just uses
 their machines, then makes them **same-ish** when they feel like it. Read
 [README.md](README.md) for the pitch and [docs/how-it-works.md](docs/how-it-works.md)
@@ -38,6 +39,8 @@ CI (`.github/workflows/ci.yml`) runs ruff and the tests on Python 3.12 and 3.13.
     `stowexit.py` replaces a Stow package's links with copies.
 - **Comparison and decisions:**
   - `compare.py` matches two inventories (`validate()` guards peer data);
+  - `sameprogram.py` spots one program installed through different package managers
+    (a package here, a Flatpak or `~/.local/bin` program there);
   - `session.py` builds the items and stores decisions and the last agreed state;
   - `availability.py`, `repo.py` and `equivalence.py` do cross-distro package matching
     (`portagerepo.py` reads a Gentoo machine's ebuild repositories offline, and asks

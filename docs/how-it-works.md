@@ -46,7 +46,12 @@ Your normal OpenSSH config applies; agent forwarding is off.
   Between Gentoo and another distribution, "the same name" sets the category aside
   (`helix` = `app-editors/helix`). It is only a possible match in Gentoo's library
   categories (`dev-python/black` is Arch's `python-black`) or when several categories
-  have the name; system user and group packages (`acct-user/dnsmasq`) never match.
+  have the name; system user and group packages (`acct-user/dnsmasq`) never match. A
+  package chosen on both (`media-gfx/gimp` in Gentoo's world file, `gimp` chosen on Arch)
+  is the same choice when the names match one to one without the category; two chosen
+  Gentoo packages with the same name in different categories stay a difference.
+- **`/etc` files** are inventoried (and saved in snapshots) but not compared between
+  machines yet; services enabled in `/etc/systemd` are.
 - **The same program, installed differently**: Steam is Steam whether it's a distribution
   package or a Flatpak. A package on one machine and a Flatpak or a `~/.local/bin` program
   on the other become one item, "Same program, installed differently", which counts as
@@ -290,10 +295,13 @@ stops it.
   output don't mix with the terminal running the server; the server refuses to apply such
   a plan itself. That command rebuilds the plan from the same saved decisions, shows it and
   asks before changing anything; "I've run it: check again" then inspects both machines
-  again. A plan that only writes files, GSettings or Stow copies is applied from the page:
+  again. Without "Include removals" the command has no `--allow-removals`, and the page says
+  how many removals it leaves out. A plan that only writes files, GSettings or Stow copies is applied from the page:
   it asks for confirmation, then runs one machine at a time with a live log, and both
   machines are inspected again afterwards. (The demo applies everything from the page.)
   Changing any decision invalidates the reviewed plan.
+- The header's "Plan & apply (N)" counts planned items plus choices inside items (a file,
+  a key) that would still change something; a file already copied earlier isn't counted.
 - Buttons say what will happen ("Install on desktop", "Remove on laptop",
   "Use laptop's"). Decisions are plans; nothing is applied yet.
 - Keys: `j`/`k` move, `x` select, `1`/`2` use left/right, `d` keep different,
@@ -410,7 +418,9 @@ probes. It asks:
 - whether the unit exists;
 - whether `stow --no` reports a conflict;
 - which links a Stow package has, when you stop using Stow for it;
-- whether `dconf write` can reach the session bus there.
+- whether `dconf write` can reach the session bus there;
+- on Gentoo, whether emerge would install or remove the packages (`emerge --pretend`; see
+  below).
 
 Each operation is ready, blocked (with the reason), needs review, or not possible.
 
@@ -491,7 +501,8 @@ time:
   dependencies installed (a later `emerge --depclean` of your own removes them). A package
   you chose through one of your sets is left to you. There's
   no package history (`/var/log/emerge.log` is usually readable by the `portage` group only).
-  OpenRC services aren't inspected.
+  OpenRC services aren't inspected. Portage settings (`make.conf`, `package.use`,
+  `package.accept_keywords`, masks) aren't compared between machines yet.
 - Runs unprivileged: root-only files are reported as unknown.
 - Owned `/etc` files outside package backup lists are not checked (`pacman -Qkk` is not run).
 - Provenance needs an intact `/var/log/pacman.log` that begins with the installation;
@@ -505,8 +516,10 @@ time:
 - GSettings: some dconf directories hold app state rather than preferences (file
   chooser history, per-VM folders); they show up like any other difference, so
   ignore or keep them different. System-wide dconf defaults and locks are not read.
+- `/etc` files aren't compared or changed between machines yet (only listed by `inspect`
+  and saved in snapshots); `sameish unpack` prints a snapshot's copy to restore by hand.
 - Not yet inspected: systemd runtime state/presets/masks, hardware/environment facts,
-  software installed by other tools (cargo, pipx, npm, uv tool, mise), system-wide
-  Flatpak overrides.
+  software installed by other tools (Homebrew, cargo, pipx, npm, uv tool, mise),
+  system-wide Flatpak overrides.
 - Account and group changes (`/etc/passwd`, `/etc/group`) are hidden as machine-specific
   until there is a proper model for them.
