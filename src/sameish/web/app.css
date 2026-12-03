@@ -488,3 +488,4 @@ button.chip:hover { border-color: var(--faint); }
   border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all;
 }
 .terminal-apply .sub { color: var(--muted); font-size: 13px; }
+.terminal-apply .removals-left { color: var(--warn); font-size: 13px; }

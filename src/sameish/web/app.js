@@ -1089,6 +1089,7 @@ function renderPlan() {
 // own, so prompts and output don't mix with the terminal running the server.
 function terminalCard(p) {
   const cmd = p.terminal.command;
+  const left = p.ops.filter((o) => o.destructive && o.status === "ready" && !o.ready).length;
   const code = h("code", { class: "termcmd" }, cmd);
   const copy = h("button", { onclick: async () => {
     try { await navigator.clipboard.writeText(cmd); toast("Command copied"); }
@@ -1104,6 +1105,9 @@ function terminalCard(p) {
       " — this plan runs commands that ask questions (sudo, the package manager). ",
       "Open a new terminal and run:"),
     h("div", { class: "termrow" }, code, copy),
+    left > 0 ? h("div", { class: "removals-left" }, h("b", {}, `${left} removal${left === 1 ? " is" : "s are"} left out.`),
+      " Tick “Include removals” above first if you want ", left === 1 ? "it" : "them",
+      " carried out: the command then gets --allow-removals.") : null,
     h("div", { class: "sub" }, "It checks the plan again from your saved decisions, shows it, and asks before changing anything. ",
       "Leave this window open; come back when it's finished."),
     h("div", { class: "row-actions" }, done));
