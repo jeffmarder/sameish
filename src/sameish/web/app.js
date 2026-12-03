@@ -280,12 +280,15 @@ function renderHeader() {
     h("span", { class: "machine right" }, h("span", { class: "dot right" }), s.right.hostname, " ", h("small", {}, s.right.os_name)),
   );
   const n = (v) => s.items.filter((i) => i.view === v).length;
-  const planned = n("planned") + s.items.reduce((a, i) => a + (i.sub_decisions || 0), 0) + (s.unstow || []).length;
+  // Planned items, plus choices inside items that would still change something (server-side:
+  // choices already carried out or overridden aren't counted).
+  const planned = n("planned") + s.items.reduce((a, i) => a + (i.view === "planned" ? 0 : i.sub_pending || 0), 0)
+    + (s.unstow || []).length;
   $("planbtn").textContent = planned ? `Plan & apply (${planned})` : "Plan & apply";
   $("progress").replaceChildren(...[
     h("span", {}, h("b", {}, n("open")), " to review"),
     n("changed") ? h("span", {}, h("b", {}, n("changed")), " changed") : null,
-    h("span", {}, h("b", {}, n("planned") + (s.unstow || []).length), " planned"),
+    h("span", {}, h("b", {}, planned), " planned"),
     h("span", {}, h("b", {}, s.meter ? s.meter.total.same : s.same.home + s.same.packages + (s.same.flatpak || 0) + (s.same.dconf || 0)), " already the same"),
   ].filter(Boolean));
 }

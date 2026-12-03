@@ -482,9 +482,8 @@ def _plan_file_decisions(plan: Plan, by_key, decisions, side_of_key, inv) -> Non
             plan.ops.append(Op(item.key, dest, "file-write", f"copy {_join(ident, rel)}", status="unsupported",
                                reason="its files could not be listed"))
             continue
-        (s_files, s_partial), (d_files, d_partial) = s_c, d_c
-        if s_files.get(rel) == d_files.get(rel) and (rel in d_files or not d_partial) \
-                and (rel in s_files or not s_partial):
+        (s_files, s_partial), (d_files, _) = s_c, d_c
+        if _file_same(s_c, d_c, rel):
             continue  # already the same (e.g. applied earlier)
         if home_file_fingerprint(inv, mk, ident, rel) != d.get("fingerprint"):
             plan.ops.append(Op(item.key, dest, "file-write", f"copy {_join(ident, rel)}", status="needs-review",
@@ -495,6 +494,19 @@ def _plan_file_decisions(plan: Plan, by_key, decisions, side_of_key, inv) -> Non
                                reason="not every file there could be read, so it isn't known to be missing"))
             continue
         _plan_home_file(plan, item.key, ident, rel, src, s_files, d_files, d_res)
+
+
+def _file_same(a, b, rel: str) -> bool:
+    """One file of a folder is known to be the same on both machines (or known absent from both)."""
+    (a_files, a_partial), (b_files, b_partial) = a, b
+    return a_files.get(rel) == b_files.get(rel) and (rel in a_files or not a_partial) \
+        and (rel in b_files or not b_partial)
+
+
+def file_choice_done(inv, ident: str, rel: str) -> bool:
+    """A per-file choice has nothing left to do: the file is the same on both machines now."""
+    a, b = (_contents_of(_user_resources(inv[s]).get(ident)) for s in ("left", "right"))
+    return a is not None and b is not None and _file_same(a, b, rel)
 
 
 def _join(ident: str, rel: str) -> str:

@@ -154,3 +154,31 @@ def test_choose_one_file_of_a_folder(server):
     status, body = call(f"{server}/api/decide", {"action": "clear", "items": [{"key": "home:~/.config/htop#file:htoprc"}]})
     assert json.loads(body)["done"] == ["home:~/.config/htop#file:htoprc"]
 
+
+
+def test_plan_count_leaves_out_choices_already_carried_out(tmp_path, monkeypatch):
+    """A per-file choice whose file is the same on both machines now (copied earlier) isn't counted
+    in "Plan & apply (N)": the plan has nothing left to do for it."""
+    from sameish.web.server import demo_app
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    app = demo_app(tmp_path / "demo")
+    item = next(i for i in app.items if i.area == "home" and (i.detail or {}).get("changed"))
+    differing = item.detail["changed"][0]
+    for rel in (differing, "already-the-same.conf"):
+        app.store.decisions[f"{item.key}#file:{rel}"] = {"action": "use", "file": rel, "source": "x"}
+    app.store.decisions[f"{item.key}#file:kept.conf"] = {"action": "accept", "file": "kept.conf"}
+    row = next(i for i in app.session()["items"] if i["key"] == item.key)
+    assert row["sub_decisions"] == 3 and row["sub_pending"] == 1
+    # Not every file could be listed on one machine: a file missing from that list might exist.
+    res = next(r for r in app.inv["left"]["resources"] if r.get("id") == item.title)
+    res["attrs"]["contents_partial"] = True
+    row = next(i for i in app.session()["items"] if i["key"] == item.key)
+    assert row["sub_pending"] == 2
+    # A file listed, and the same, on both machines is done even so.
+    for side in ("left", "right"):
+        r = next(r for r in app.inv[side]["resources"] if r.get("id") == item.title)
+        r["attrs"]["contents"]["copied.conf"] = "f00d"
+    app.store.decisions[f"{item.key}#file:copied.conf"] = {"action": "use", "file": "copied.conf", "source": "x"}
+    row = next(i for i in app.session()["items"] if i["key"] == item.key)
+    assert row["sub_pending"] == 2

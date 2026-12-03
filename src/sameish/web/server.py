@@ -27,7 +27,7 @@ from ..availability import enrich
 from ..compare import compare
 from ..equivalence import Equivalences, family_of
 from ..overview import diary, meter
-from ..plan import home_file_fingerprint
+from ..plan import file_choice_done, home_file_fingerprint
 from ..content import REDACTED, compare_setting
 from ..session import (
     DecisionStore, Item, annotate_drift, apply_decisions, build_items, file_key, record_agreement,
@@ -88,10 +88,11 @@ class App:
 
     def session(self) -> dict[str, Any]:
         with self.lock:
-            subs = self._sub_decision_counts()
+            subs, pending = self._sub_decision_counts(), self._sub_pending_counts()
             return {
                 "left": self.cmp.left, "right": self.cmp.right,
-                "items": [dict(i.to_dict(), sub_decisions=subs.get(i.key, 0)) for i in self.items],
+                "items": [dict(i.to_dict(), sub_decisions=subs.get(i.key, 0), sub_pending=pending.get(i.key, 0))
+                          for i in self.items],
                 "same": {"home": self.cmp.home_same, "packages": self.cmp.packages_both,
                          "flatpak": self.cmp.flatpak_both, "dconf": self.cmp.dconf_same},
                 "stow": stow_summary(self.cmp),
@@ -113,6 +114,24 @@ class App:
             if "#" in key:
                 base = key.split("#", 1)[0]
                 counts[base] = counts.get(base, 0) + 1
+        return counts
+
+    def _sub_pending_counts(self) -> dict[str, int]:
+        """Choices inside an item (a file, a key) that would still change something: not ones
+        already carried out (the file is the same now), not "keep different", and not ones a
+        whole-item decision overrides. What the "Plan & apply (N)" count is made of."""
+        counts: dict[str, int] = {}
+        for key, d in self.store.decisions.items():
+            if "#" not in key or d.get("action") != "use":
+                continue
+            base, rest = key.split("#", 1)
+            item = self.by_key.get(base)
+            if item is None or (item.decision and item.decision.get("action") in ("use", "ignore")):
+                continue  # the item is the same now, or decided as a whole
+            rel = d.get("file") if "file" in d else rest.partition("::")[0]
+            if isinstance(rel, str) and rel and item.area == "home" and file_choice_done(self.inv, item.title, rel):
+                continue  # that file is the same on both machines now (applied earlier)
+            counts[base] = counts.get(base, 0) + 1
         return counts
 
     # --- drill-down -----------------------------------------------------------------

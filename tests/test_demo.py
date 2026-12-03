@@ -18,7 +18,7 @@ def test_demo_world_is_self_contained_and_interesting(tmp_path, monkeypatch):
     assert "stow" not in alacritty["right"]
     pk = {k: i for k, i in items.items() if i["area"] == "package"}
     from sameish.session import Item
-    kinds = {k: reconcilability(Item(**{f: v for f, v in i.items() if f != "sub_decisions"})) for k, i in pk.items()}
+    kinds = {k: reconcilability(Item(**{f: v for f, v in i.items() if f not in ("sub_decisions", "sub_pending")})) for k, i in pk.items()}
     assert kinds["package:fd"] == "other-name"  # -> fd-find
     assert kinds["package:paru"] == "distro-specific"
     assert kinds["package:zed"] == "not-available"
