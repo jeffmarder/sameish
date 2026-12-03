@@ -272,3 +272,33 @@ def test_world_state_and_set_membership(gentoo):
     assert pkgs["app-misc/screen"].attrs["selected_via"] == ["@desktop"]
     assert pkgs["app-editors/helix"].attrs["selected_via"] == ["world"]
     assert "in your @desktop set (/etc/portage/sets/desktop)" in pkgs["app-misc/screen"].evidence
+
+
+def test_packages_chosen_on_both_match_without_their_gentoo_category():
+    """gimp chosen on Arch and media-gfx/gimp in Gentoo's world file are the same choice, not two
+    'installed as a dependency' differences."""
+    from sameish.compare import compare
+    from sameish.overview import _Lookup
+    from sameish.session import build_items
+
+    def inv(os_id, chosen, installed, key=None):
+        return {"schema": "x", "host": {"os": {"ID": os_id}, "machine_key": key or os_id, "hostname": os_id},
+                "coverage": [{"area": "packages"}],
+                "resources": [{"kind": "package", "id": n, "classification": "selected", "attrs": {}} for n in chosen],
+                "package_index": {n: {} for n in installed}}
+
+    arch = inv("arch", ["gimp", "kitty", "fd"], ["gimp", "kitty", "fd"])
+    gentoo = inv("gentoo", ["media-gfx/gimp", "x11-terms/kitty", "sys-apps/fd", "app-text/fd"],
+                 ["media-gfx/gimp", "x11-terms/kitty", "sys-apps/fd", "app-text/fd"])
+    for left, right in ((arch, gentoo), (gentoo, arch)):
+        cmp = compare(left, right)
+        keys = {i.key for i in build_items(cmp) if i.area == "package"}
+        assert not any("gimp" in k or "kitty" in k for k in keys), keys
+        assert cmp.packages_both == 2
+        assert sum(1 for k in cmp.same if k.startswith("package:")) == 2  # each pair counted once
+        assert any("fd" in k for k in keys)  # two Gentoo fd's chosen: not a one-to-one match
+        lookup = _Lookup(cmp, [])
+        assert lookup.package("gimp", "install", {"gimp": 1}, {})["status"] == "same"
+        assert lookup.package("media-gfx/gimp", "install", {"media-gfx/gimp": 1}, {})["status"] == "same"
+    # Two Gentoo machines (or two others) compare full names, as before.
+    assert compare(gentoo, inv("gentoo", ["app-graphics/gimp"], ["app-graphics/gimp"], key="g2")).packages_both == 0

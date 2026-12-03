@@ -312,6 +312,7 @@ class Comparison:
     packages_only_left: list[str] | None = None
     packages_only_right: list[str] | None = None
     packages_both: int = 0
+    package_pairs: dict[str, str] = field(default_factory=dict)  # Gentoo atom <-> bare name, both ways
     # What is the same on both machines right now, by item key -> agreed value. This is what
     # gets remembered as the last agreed state.
     same: dict[str, str] = field(default_factory=dict)
@@ -665,16 +666,37 @@ def _index(inv: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {}
 
 
+def _gentoo_pairs(left: set[str], right: set[str], fl: str, fr: str) -> list[tuple[str, str]]:
+    """Packages chosen on both machines when one is Gentoo: `media-gfx/gimp` there is `gimp`
+    elsewhere. Only one-to-one matches of the name without its category are paired; anything
+    else (two categories with the same name, other spellings) stays a difference to look at."""
+    if (fl == "gentoo") == (fr == "gentoo"):
+        return []
+
+    def by_bare(names: set[str], gentoo: bool) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for n in names:
+            out.setdefault(n.rsplit("/", 1)[-1] if gentoo else n, []).append(n)
+        return out
+
+    bl, br = by_bare(left, fl == "gentoo"), by_bare(right, fr == "gentoo")
+    return sorted((bl[k][0], br[k][0]) for k in bl.keys() & br.keys() if len(bl[k]) == 1 and len(br[k]) == 1)
+
+
 def _compare_packages(cmp: Comparison, left: dict[str, Any], right: dict[str, Any], equivalences=None) -> None:
     from .equivalence import family_of
 
     pl, pr = _chosen_packages(left), _chosen_packages(right)
     il, ir = _index(left), _index(right)
     fl, fr = family_of(left), family_of(right)
-    cmp.packages_both = len(pl & pr)
+    pairs = _gentoo_pairs(pl - pr, pr - pl, fl, fr)
+    cmp.packages_both = len(pl & pr) + len(pairs)
     cmp.same.update({f"package:{n}": "chosen" for n in pl & pr})
-    for chosen, own, other, out, fam, ofam in ((pl - pr, il, ir, cmp.package_matches_left, fl, fr),
-                                               (pr - pl, ir, il, cmp.package_matches_right, fr, fl)):
+    cmp.same.update({f"package:{a}": "chosen" for a, _ in pairs})  # counted once, by the left name
+    cmp.package_pairs = {**{a: b for a, b in pairs}, **{b: a for a, b in pairs}}
+    only_l, only_r = pl - pr - {a for a, _ in pairs}, pr - pl - {b for _, b in pairs}
+    for chosen, own, other, out, fam, ofam in ((only_l, il, ir, cmp.package_matches_left, fl, fr),
+                                               (only_r, ir, il, cmp.package_matches_right, fr, fl)):
         for name in sorted(chosen):
             eq = equivalences.lookup(fam, name, ofam) if equivalences is not None and fam != ofam else None
             if eq:

@@ -132,7 +132,8 @@ class _Lookup:
         if i is not None:
             return self.item(i.key)
         if action == "install":
-            return {"item": None, "status": "same" if f"package:{name}" in self.cmp.same else None}
+            names = {name, self.cmp.package_pairs.get(name, name)}  # media-gfx/gimp on Gentoo is gimp
+            return {"item": None, "status": "same" if any(f"package:{n}" in self.cmp.same for n in names) else None}
         return {"item": None, "status": "gone-both" if name not in theirs else None}
 
 
