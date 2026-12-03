@@ -193,8 +193,8 @@ sync. Language libraries map to Gentoo's categories (`python-requests`/`python3-
 `dev-python/requests`, `perl-` ↔ `dev-perl/`, `ruby-`/`rubygem-` ↔ `dev-ruby/`), in both
 directions. A Gentoo find also says what stands in the way of installing it: only in the
 testing branch (`~amd64`, unless `ACCEPT_KEYWORDS` or `package.accept_keywords` accepts it),
-not keyworded for the machine at all, or from an overlay (third-party). Package masks are
-not checked; emerge reports them itself. The UI's "Can't reconcile" filter lists the last two
+not keyworded for the machine at all, or from an overlay (third-party). Package masks aren't
+read here; the plan asks emerge (below). The UI's "Can't reconcile" filter lists the last two
 groups, so they can be marked "keep different" in one go.
 
 ### When metadata can't tell: confirm it yourself
@@ -427,6 +427,16 @@ time:
   copy is kept in Sameish's backups. If `package.accept_keywords` is a single file rather
   than a directory, the plan asks you to add the line yourself. Packages with no keyword for
   the machine at all (live ebuilds) still need review.
+- **Asking emerge first (Gentoo):** while the plan is checked, Sameish runs
+  `emerge --pretend --quiet --noreplace -- ATOMS` as your user on that machine (it changes
+  nothing and needs no root). If the plan also accepts testing-branch packages, emerge is
+  pointed (`--config-root`) at a private, temporary copy of `/etc/portage` with those entries
+  added, so it answers as if they were already written; the copy leaves out `gnupg`, never
+  writes through a link, and is deleted afterwards. A package emerge refuses (masked, no
+  matching ebuild, a blocker, a USE change it needs) is blocked with emerge's reason, its
+  testing-branch entry isn't written, and the other packages go ahead. When emerge's refusal
+  doesn't name a package, each one is tried alone (up to 10). If emerge can't be asked, the
+  installs aren't ready. Each check takes a few seconds.
 - **Gentoo removals and marks** go through emerge, which edits the world file itself:
   removing is `emerge --ask --depclean -- category/name` (with package names, depclean
   removes only those, only if nothing installed needs them, and drops them from the world
@@ -472,7 +482,8 @@ time:
 - Arch, conventional Fedora and Gentoo only. Other distributions (and rpm-ostree systems) get
   home discovery only.
 - Gentoo: only the package you chose is accepted from the testing branch: if it needs other
-  testing-only packages, emerge stops and lists them. Removing a package leaves its
+  testing-only packages, the plan's emerge check blocks it with emerge's list. Removals and
+  marks aren't checked with emerge beforehand (they're checked afterwards). Removing a package leaves its
   dependencies installed (a later `emerge --depclean` of your own removes them). A package
   you chose through one of your sets is left to you. There's
   no package history (`/var/log/emerge.log` is usually readable by the `portage` group only).

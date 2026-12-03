@@ -137,8 +137,14 @@ class GentooBox:
         self.state = state if state is not None else {"form": "dir", "expect": "absent", "content": ""}
         self.rc, self.ran = rc, []
 
+    pretend = None  # emerge's dry-run answer; None: it would install everything
+
     def probe(self, requests, refresh_metadata=False):
-        assert [r["kind"] for r in requests] == ["keywords-file"]
+        (req,) = requests
+        if req["kind"] == "emerge-pretend":
+            self.asked = req
+            return [self.pretend or {"problems": {}, "error": None}]
+        assert req["kind"] == "keywords-file"
         return [self.state]
 
     def run_interactive(self, argv, privileged):
@@ -283,3 +289,136 @@ def test_fifo_or_symlink_in_a_repository_is_never_opened(root, tmp_path):
     os.symlink(secret, root / "var/db/repos/gentoo/metadata/md5-cache/app-editors/leak-1")
     index, _, _ = gentoo_index(root, arch="amd64")  # returns: the FIFO is never opened
     assert "app-editors/leak" not in index
+
+
+# --- asking emerge before applying -----------------------------------------------------------
+
+MASKED = """
+!!! All ebuilds that could satisfy "dev-util/opencode-bin" have been masked.
+!!! One of the following masked packages is required to complete your request:
+- dev-util/opencode-bin-2.4.3::guru (masked by: package.mask)
+"""
+
+
+class EmergeRunner:
+    """Answers `emerge --pretend` by the atoms asked for, and looks at the private config root."""
+
+    def __init__(self, refuse=None, together_only=False, missing=False):
+        self.refuse, self.together_only, self.missing = refuse or {}, together_only, missing
+        self.calls, self.seen = [], {}
+
+    def which(self, name):
+        return None if self.missing else f"/usr/bin/{name}"
+
+    def run(self, argv):
+        from sameish.runner import CommandResult
+
+        argv = list(argv)
+        self.calls.append(argv)
+        assert argv[:6] == ["emerge", "--pretend", "--quiet", "--noreplace", "--color=n", "--nospinner"]
+        if "--config-root" in argv:
+            etc = Path(argv[argv.index("--config-root") + 1]) / "etc/portage"
+            kw = etc / "package.accept_keywords"
+            self.seen = {"profile": os.readlink(etc / "make.profile"),
+                         "keywords": sorted(p.read_text() for p in kw.iterdir()) if kw.is_dir() else kw.read_text()}
+        atoms = argv[argv.index("--") + 1:]
+        if self.together_only and len(atoms) > 1:
+            return CommandResult(tuple(argv), 1, "", "!!! Multiple package instances within a single slot\n")
+        bad = [a for a in atoms if a in self.refuse]
+        if bad:
+            return CommandResult(tuple(argv), 1, "", self.refuse[bad[0]])
+        return CommandResult(tuple(argv), 0, "[ebuild  N    ] x\n", "")
+
+
+def portage_root(tmp_path, keywords_dir=True):
+    etc = tmp_path / "etc/portage"
+    (etc / "package.use").mkdir(parents=True)
+    (tmp_path / "var/db/repos/gentoo/profiles/default").mkdir(parents=True)
+    (etc / "make.profile").symlink_to("../../var/db/repos/gentoo/profiles/default")
+    (etc / "make.conf").write_text('USE="x"\n')
+    (etc / "gnupg").mkdir()
+    (etc / "gnupg/secret").write_text("key")
+    if keywords_dir:
+        (etc / "package.accept_keywords").mkdir()
+        (etc / "package.accept_keywords/mine").write_text("app-misc/y ~amd64\n")
+    return tmp_path
+
+
+def test_pretend_names_the_package_emerge_refuses_and_checks_the_rest(tmp_path):
+    from sameish.portagerepo import emerge_pretend
+
+    r = EmergeRunner({"dev-util/opencode-bin": MASKED})
+    res = emerge_pretend(portage_root(tmp_path), r, ["media-gfx/krita", "dev-util/opencode-bin"], [], None)
+    assert res == {"problems": {"dev-util/opencode-bin": "emerge won't install dev-util/opencode-bin: "
+                                                         "masked by package.mask"}, "error": None}
+    assert [c[c.index("--") + 1:] for c in r.calls] == [["dev-util/opencode-bin", "media-gfx/krita"],
+                                                         ["media-gfx/krita"]]
+
+
+def test_pretend_accepts_the_planned_testing_entries_in_a_private_copy(tmp_path):
+    from sameish.portagerepo import emerge_pretend
+
+    root = portage_root(tmp_path)
+    r = EmergeRunner()
+    res = emerge_pretend(root, r, ["media-gfx/krita"], ["media-gfx/krita"], "amd64")
+    assert res == {"problems": {}, "error": None}
+    assert r.seen["keywords"] == ["app-misc/y ~amd64\n", "media-gfx/krita ~amd64\n"]
+    assert r.seen["profile"] == str(root / "var/db/repos/gentoo/profiles/default")  # still found from the copy
+    config_root = Path(r.calls[0][r.calls[0].index("--config-root") + 1])
+    assert not config_root.exists()  # removed afterwards
+    assert sorted(p.name for p in (root / "etc/portage/package.accept_keywords").iterdir()) == ["mine"]
+
+
+def test_pretend_with_a_single_keywords_file_or_none(tmp_path):
+    from sameish.portagerepo import emerge_pretend
+
+    root = portage_root(tmp_path / "a", keywords_dir=False)
+    r = EmergeRunner()
+    assert emerge_pretend(root, r, ["media-gfx/krita"], ["media-gfx/krita"], "amd64")["error"] is None
+    assert r.seen["keywords"] == ["media-gfx/krita ~amd64\n"]
+    root = portage_root(tmp_path / "b", keywords_dir=False)
+    (root / "etc/portage/package.accept_keywords").write_text("app-misc/y ~amd64\n")
+    assert emerge_pretend(root, r, ["media-gfx/krita"], ["media-gfx/krita"], "amd64")["error"] is None
+    assert r.seen["keywords"] == "app-misc/y ~amd64\n\nmedia-gfx/krita ~amd64\n"
+    assert (root / "etc/portage/package.accept_keywords").read_text() == "app-misc/y ~amd64\n"
+
+
+def test_pretend_tries_each_package_when_emerge_names_none(tmp_path):
+    from sameish.portagerepo import emerge_pretend
+
+    blocker = "!!! The following packages are blocking each other\n- a/b\n"
+    r = EmergeRunner({"app-misc/b": blocker})
+    res = emerge_pretend(portage_root(tmp_path), r, ["app-misc/a", "app-misc/b"], [], None)
+    assert list(res["problems"]) == ["app-misc/b"] and "blocking each other" in res["problems"]["app-misc/b"]
+    r = EmergeRunner(together_only=True)
+    res = emerge_pretend(portage_root(tmp_path / "x"), r, ["app-misc/a", "app-misc/b"], [], None)
+    assert set(res["problems"]) == {"app-misc/a", "app-misc/b"}
+    assert all("together" in v for v in res["problems"].values())
+
+
+def test_pretend_without_emerge_is_an_error(tmp_path):
+    from sameish.portagerepo import emerge_pretend
+
+    res = emerge_pretend(portage_root(tmp_path), EmergeRunner(missing=True), ["app-misc/a"], [], None)
+    assert res["error"] == "emerge isn't installed"
+
+
+def test_plan_blocks_an_install_emerge_refuses_and_its_entry():
+    box = GentooBox()
+    box.pretend = {"problems": {"media-gfx/krita": "emerge won't install media-gfx/krita: masked by package.mask"},
+                   "error": None}
+    plan = plan_with_testing(box)
+    by = {(o.kind, o.item): o for o in plan.ops}
+    assert box.asked == {"kind": "emerge-pretend", "names": ["media-gfx/gimp", "media-gfx/krita"],
+                         "accept": ["media-gfx/krita"], "arch": "amd64"}
+    install = by[("package-install", "package:krita")]
+    assert install.status == "blocked" and install.reason.endswith("masked by package.mask")
+    assert by[("keywords-accept", "package:krita")].status == "blocked"  # not worth writing now
+    assert by[("package-install", "package:gimp")].status == "ready"
+
+
+def test_plan_blocks_installs_when_emerge_couldnt_be_asked():
+    box = GentooBox()
+    box.pretend = {"problems": {}, "error": "emerge isn't installed"}
+    plan = plan_with_testing(box)
+    assert {o.status for o in plan.ops} == {"blocked"}

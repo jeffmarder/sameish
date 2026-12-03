@@ -16,6 +16,7 @@ import configparser
 import os
 import platform
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -340,3 +341,131 @@ def keywords_command(expect: str, arch: str, atoms: list[str]) -> list[str]:
             or not all(isinstance(a, str) and SAFE_ATOM.match(a) for a in atoms):
         raise ValueError("invalid keyword change")
     return ["python3", "-I", "-c", KEYWORDS_SCRIPT, expect, arch, *atoms]
+
+
+# --- asking emerge before applying -----------------------------------------------------------
+
+PRETEND_MAX = 100  # packages in one check
+PRETEND_EACH_MAX = 10  # packages tried one by one when emerge's refusal names none of them
+_UNSATISFIED = re.compile(r'(?:All ebuilds that could satisfy|there are no ebuilds to satisfy|'
+                          r'there are no ebuilds built with USE flags to satisfy) "([^"]+)"')
+_MASKED_BY = re.compile(r"\(masked by: ([^)]+)\)")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _summary(text: str) -> str:
+    """The lines of emerge's refusal worth showing."""
+    lines = [ln.strip() for ln in _CONTROL.sub("", text).splitlines() if ln.strip()]
+    keep = [ln for ln in lines if ln.startswith(("!!!", "- ", "*"))] or lines[-5:]
+    return " ".join(keep[:8])[:600] or "emerge refused without saying why"
+
+
+def _why(text: str, name: str) -> str:
+    masks = sorted({m for m in _MASKED_BY.findall(text)})
+    if masks:
+        return f"emerge won't install {name}: masked by {', '.join(masks)}"
+    return f"emerge won't install {name}: no package matches it"
+
+
+def _config_root(root: Path, tmp: Path, accept: list[str], arch: str) -> None:
+    """A private copy of /etc/portage with the testing-branch entries the plan would write, so
+    emerge can be asked as if they were already written. Relative links (make.profile) are
+    pointed back at what they name; gnupg (keys) isn't copied."""
+    import shutil
+
+    src = root / "etc/portage"
+    dst = tmp / "etc/portage"
+    shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns("gnupg"))
+    for dirpath, dirnames, filenames in os.walk(dst):  # doesn't follow links
+        for name in dirnames + filenames:
+            path = Path(dirpath) / name
+            if path.is_symlink() and not os.path.isabs(target := os.readlink(path)):
+                orig = src / path.relative_to(dst)
+                path.unlink()
+                path.symlink_to(os.path.normpath(os.path.join(orig.parent, target)))
+    if not accept:
+        return
+    data = "".join(f"{a} ~{arch}\n" for a in accept).encode()
+    kw = tmp / ACCEPT_KEYWORDS
+    # Never through a link: a copied link would lead out of the private copy.
+    try:
+        st = os.lstat(kw)
+    except FileNotFoundError:
+        kw.mkdir()
+        st = os.lstat(kw)
+    if stat.S_ISDIR(st.st_mode):
+        fd = os.open(kw / "zzzz-sameish-check", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    elif stat.S_ISREG(st.st_mode):
+        fd = os.open(kw, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+        data = b"\n" + data
+    else:
+        raise OSError("package.accept_keywords is a link or something other than a file or folder")
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+
+
+def emerge_pretend(root: Path, runner, names: list[Any], accept: list[Any], arch: Any) -> dict[str, Any]:
+    """Ask emerge, without changing anything, whether it would install `names`: as if the
+    testing-branch entries for `accept` (~arch) were already written. Masks, missing packages,
+    blockers and USE conflicts all come out here, from Portage itself, before anything runs.
+
+    {"problems": {name: why}, "error": str|None}; a name not in problems would install."""
+    import tempfile
+
+    from .machine import SAFE_ATOM
+
+    if not isinstance(names, list) or not isinstance(accept, list) or len(names) > PRETEND_MAX \
+            or len(accept) > PRETEND_MAX \
+            or not all(isinstance(n, str) and SAFE_ATOM.match(n) for n in [*names, *accept]) \
+            or (accept and not (isinstance(arch, str) and SAFE_ARCH.match(arch))):
+        return {"problems": {}, "error": "invalid package names or architecture"}
+    names = sorted(set(names))
+    if not names:
+        return {"problems": {}, "error": None}
+    if runner.which("emerge") is None:
+        return {"problems": {}, "error": "emerge isn't installed"}
+    with tempfile.TemporaryDirectory(prefix="sameish-pretend-") as tmp:
+        extra: list[str] = []
+        if accept:
+            try:
+                _config_root(root, Path(tmp), sorted(set(accept)), arch)
+            except OSError as exc:
+                return {"problems": {}, "error": f"couldn't prepare the check: {exc}"}
+            extra = ["--config-root", tmp]
+
+        def ask(atoms: list[str]):
+            r = runner.run(["emerge", "--pretend", "--quiet", "--noreplace", "--color=n", "--nospinner",
+                            *extra, "--", *atoms])
+            return r.returncode, (r.stdout or "") + "\n" + (r.stderr or ""), r.error
+
+        problems: dict[str, str] = {}
+        todo = list(names)
+        while todo:
+            rc, text, err = ask(todo)
+            if rc == 0:
+                break
+            if rc is None:
+                return {"problems": problems, "error": f"couldn't run emerge: {err or 'unknown error'}"}
+            named = [n for n in todo if n in set(_UNSATISFIED.findall(text))]
+            if named:
+                problems.update({n: _why(text, n) for n in named})
+                todo = [n for n in todo if n not in named]
+                continue
+            if len(todo) == 1:
+                problems[todo[0]] = f"emerge won't install {todo[0]}: {_summary(text)}"
+                break
+            if len(todo) > PRETEND_EACH_MAX:
+                problems.update({n: f"emerge won't install these together: {_summary(text)}" for n in todo})
+                break
+            for n in todo:  # find which ones it refuses
+                rc1, text1, err1 = ask([n])
+                if rc1 is None:
+                    return {"problems": problems, "error": f"couldn't run emerge: {err1 or 'unknown error'}"}
+                if rc1 != 0:
+                    problems[n] = f"emerge won't install {n}: {_summary(text1)}"
+            if not any(n in problems for n in todo):  # each alone is fine; together they aren't
+                problems.update({n: f"emerge won't install these together: {_summary(text)}" for n in todo})
+            break
+    return {"problems": problems, "error": None}

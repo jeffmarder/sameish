@@ -178,6 +178,8 @@ class Live:  # a live machine that answers what emerge left behind
         self.state, self.ran = state or {}, []
 
     def probe(self, requests, refresh_metadata=False):
+        if requests[0]["kind"] == "emerge-pretend":
+            return [{"problems": {}, "error": None}]
         return [self.state]
 
     def run_interactive(self, argv, privileged):

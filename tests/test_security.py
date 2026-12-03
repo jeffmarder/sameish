@@ -472,3 +472,47 @@ def test_terminal_command_quotes_hostile_paths(tmp_path, monkeypatch):
     evil.write_text("x")
     cmd = cli.terminal_command("local", str(evil), False, False)
     assert shlex.split(cmd) == ["sameish", "apply", str(evil)]
+
+
+def test_emerge_dry_run_names_cant_become_options(tmp_path):
+    from test_portagerepo import EmergeRunner, portage_root
+
+    from sameish.portagerepo import emerge_pretend
+
+    root = portage_root(tmp_path)
+    for names, accept, arch in ((["--sync"], [], None), (["a/b;rm -rf ~"], [], None),
+                                (["a/b"], ["--config-root=/"], "amd64"), (["a/b"], ["a/b"], "amd64 --x"),
+                                (["a/b"] * 101, [], None), ("a/b", [], None)):
+        r = EmergeRunner()
+        assert emerge_pretend(root, r, names, accept, arch)["error"] == "invalid package names or architecture"
+        assert r.calls == []
+
+
+def test_emerge_dry_run_never_writes_through_a_link(tmp_path):
+    """The private copy keeps links as links; the planned entries must never land outside it."""
+    from test_portagerepo import EmergeRunner, portage_root
+
+    from sameish.portagerepo import emerge_pretend
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = portage_root(tmp_path / "a", keywords_dir=False)
+    (root / "etc/portage/package.accept_keywords").symlink_to(outside)
+    res = emerge_pretend(root, EmergeRunner(), ["a/b"], ["a/b"], "amd64")
+    assert res["error"] and "link" in res["error"]
+    root = portage_root(tmp_path / "b")
+    (root / "etc/portage/package.accept_keywords/zzzz-sameish-check").symlink_to(outside / "planted")
+    res = emerge_pretend(root, EmergeRunner(), ["a/b"], ["a/b"], "amd64")
+    assert res["error"] and "couldn't prepare the check" in res["error"]
+    assert list(outside.iterdir()) == []
+
+
+def test_a_strange_emerge_dry_run_answer_never_makes_an_install_ready():
+    from test_portagerepo import GentooBox, plan_with_testing
+
+    for answer in ({"problems": ["x"], "error": None}, {"error": None}, "ok", {"problems": {}, "error": "x" * 5000}):
+        box = GentooBox()
+        box.pretend = answer
+        plan = plan_with_testing(box)
+        assert {o.status for o in plan.ops} == {"blocked"}, answer
+        assert all(len(o.reason) <= 400 for o in plan.ops)  # bounded, prefix included

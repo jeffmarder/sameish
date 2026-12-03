@@ -144,6 +144,7 @@ def build_plan(cmp, items: list[Item], decisions: dict[str, dict[str, Any]], inv
     _unsupported_package_managers(plan, inv)
     _gentoo_package_changes(plan, inv)
     _probe_keywords(plan, machines)
+    _gentoo_pretend(plan, machines)
     _probe_units_and_stow(plan, machines)
     _probe_flatpak(plan, machines, refresh_metadata)
     _probe_unstow(plan, machines)
@@ -284,6 +285,10 @@ def _probe_keywords(plan: Plan, machines) -> None:
                 o.status, o.reason = "blocked", "invalid package name or architecture"
             else:
                 o.params["expect"], o.params["previous"] = expect, content
+    _link_keywords(plan)
+
+
+def _link_keywords(plan: Plan) -> None:
     keyword_ops = {o.item: o for o in plan.ops if o.kind == "keywords-accept"}
     for o in plan.ops:
         k = keyword_ops.get(o.item)
@@ -294,6 +299,36 @@ def _probe_keywords(plan: Plan, machines) -> None:
         k = keyword_ops.get(o.item)
         if o.kind == "package-install" and k is not None and k.status == "ready" and o.status != "ready":
             k.status, k.reason = o.status, f"only written for the install, which isn't ready: {o.reason}"
+
+
+def _gentoo_pretend(plan: Plan, machines) -> None:
+    """Ask emerge on each Gentoo machine whether it would install the ready packages (as if
+    their testing-branch entries were written), so a mask, a blocker or a USE conflict shows up
+    in the plan instead of halfway through apply. An install emerge refuses is blocked with its
+    reason; one that couldn't be checked is never ready."""
+    for side in ("left", "right"):
+        installs = [o for o in plan.ops if o.target == side and o.kind == "package-install" and o.status == "ready"
+                    and o.params.get("family") == "gentoo"]
+        if not installs:
+            continue
+        accepts = [o for o in plan.ops if o.target == side and o.kind == "keywords-accept" and o.status == "ready"]
+        names = sorted({n for o in installs for n in o.params.get("names", [])})
+        req = {"kind": "emerge-pretend", "names": names,
+               "accept": sorted({n for o in accepts for n in o.params.get("names", [])}),
+               "arch": accepts[0].params.get("arch") if accepts else None}
+        try:
+            (res,) = machines[side].probe([req])
+        except Exception as exc:  # the machine couldn't answer
+            res = {"error": f"couldn't ask emerge: {exc}"}
+        res = res if isinstance(res, dict) else {"error": "unexpected answer from emerge's check"}
+        problems = res.get("problems") if isinstance(res.get("problems"), dict) else {}
+        for o in installs:
+            why = [peer_text(problems[n], 700) for n in o.params.get("names", []) if n in problems]
+            if res.get("error") or not isinstance(res.get("problems"), dict):
+                o.status, o.reason = "blocked", peer_text(res.get("error") or "unexpected answer")
+            elif why:
+                o.status, o.reason = "blocked", "; ".join(why)
+    _link_keywords(plan)
 
 
 def _resolve_packages(plan: Plan, pkg_requests, inv, machines, refresh: bool, equivalences=None) -> None:

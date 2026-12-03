@@ -236,6 +236,9 @@ def probe(requests: list[dict[str, Any]], home: Path, root: Path = Path("/"),
             from .providers.portage import world_state
             names = req.get("names")
             out.append(world_state(root, names if isinstance(names, list) else []))
+        elif kind == "emerge-pretend":
+            from .portagerepo import emerge_pretend
+            out.append(emerge_pretend(root, runner, req.get("names"), req.get("accept") or [], req.get("arch")))
         elif kind == "keywords-file":
             from .portagerepo import keywords_file_state
             out.append(keywords_file_state(root))
