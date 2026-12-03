@@ -55,8 +55,8 @@ Or you can keep your machines same-ish.
 ![Sameish showing how same-ish a laptop and a desktop are](docs/screenshots/overview.png)
 
 **What happened, without having kept notes.** Sameish reads what each machine already
-remembers: the package manager's history back to installation, and when each setting last
-changed. You get a diary of both machines side by side, and every entry says where it
+remembers: the package manager's history back to installation (Arch and Fedora; not yet
+Gentoo), and when each setting last changed. You get a diary of both machines side by side, and every entry says where it
 stands now. Nothing had to be installed or running beforehand.
 
 ![A two-lane diary of what was installed, removed and changed on each machine](docs/screenshots/diary.png)
@@ -159,7 +159,7 @@ lists what's inside and prints any single file, for the things you'd rather rest
 | Packages | what *you* chose, not dependencies or what the installer picked | install reasons plus `pacman.log` / dnf history; Gentoo's world file |
 | System config | `/etc` files changed from the package defaults, and files packages don't own | package checksums (`pacman`, `rpm -V`, Portage's package database) |
 | Flatpak | installed apps and the remote each came from; your permission overrides | `flatpak list`; installs only from a remote with the same URL; overrides key by key |
-| Services | units you enabled | links in `/etc/systemd` |
+| Services | systemd units you enabled (not OpenRC) | links in `/etc/systemd` |
 | Home | dotfiles and `~/.config` | content fingerprints; drill-down on demand |
 | Your programs | scripts and programs in `~/.local/bin` | scripts compared like settings; programs by name |
 | GSettings | values set in dconf (GNOME, GTK and other apps) | `dconf dump`, key by key; changed with `dconf write` |

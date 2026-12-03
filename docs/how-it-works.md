@@ -330,7 +330,8 @@ be installed or running beforehand, because the history is already there:
 - **Packages**: installs and removals from the package manager's own history
   (`pacman.log`, dnf history), back to the installation. Only what a command asked for is
   named: dependencies are counted, while upgrades, reinstalls and installer runs are left
-  out. The most recent 400 events travel in the inventory.
+  out. The most recent 400 events travel in the inventory. Gentoo's history isn't read
+  yet: `emerge.log` is readable only by root and the `portage` group.
 - **Settings, programs in `~/.local/bin`, `/etc` files**: their modification times. A
   file keeps no history, so each file shows only its **latest** change, labelled
   "last changed". Files written by the installer, generated files and secrets are left
