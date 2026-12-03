@@ -283,10 +283,17 @@ stops it.
     folder alone. A choice for the whole folder overrides them.
 - **Plan & apply** (header button, or `#plan`): the same plan as `sameish plan`, checked
   against both machines, with sudo/removal badges, reasons and exact commands. "Include
-  removals" is opt-in. Apply asks for confirmation, then runs one machine at a time with
-  a live log. Package managers and sudo prompt in the terminal running `sameish ui`,
-  and the page tells you when a command is waiting there. Afterwards both machines are
-  inspected again. Changing any decision invalidates the reviewed plan.
+  removals" is opt-in. A plan that runs commands (a package manager, sudo, `flatpak`,
+  `systemctl`, `stow`: anything that may ask a question or print) isn't applied from the
+  page. It shows the `sameish apply …` command to run in another terminal instead (same
+  machines, same flags, and `XDG_STATE_HOME` when it isn't the default), so prompts and
+  output don't mix with the terminal running the server; the server refuses to apply such
+  a plan itself. That command rebuilds the plan from the same saved decisions, shows it and
+  asks before changing anything; "I've run it: check again" then inspects both machines
+  again. A plan that only writes files, GSettings or Stow copies is applied from the page:
+  it asks for confirmation, then runs one machine at a time with a live log, and both
+  machines are inspected again afterwards. (The demo applies everything from the page.)
+  Changing any decision invalidates the reviewed plan.
 - Buttons say what will happen ("Install on desktop", "Remove on laptop",
   "Use laptop's"). Decisions are plans; nothing is applied yet.
 - Keys: `j`/`k` move, `x` select, `1`/`2` use left/right, `d` keep different,

@@ -122,8 +122,9 @@ sameish ui my-desktop             # review this machine vs another, in your brow
 (3.12+). Sameish streams itself over SSH for each run and leaves nothing behind.
 
 The UI opens in your browser, in the spirit of `fish_config`. Decide item by item (keyboard: `j`/`k`, `1`/`2`, `d`, `i`, `s`), or in bulk.
-When you're ready, **Plan & apply**. Prompts from `sudo` and the package managers appear
-in the terminal running `sameish ui`.
+When you're ready, **Plan & apply**. File and setting changes are applied from the page. A plan
+that installs or removes packages (anything that needs `sudo` or asks questions) gives you the
+`sameish apply …` command to run in another terminal, so its prompts get a terminal of their own.
 
 Everything is also available from the terminal:
 

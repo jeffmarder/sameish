@@ -339,6 +339,41 @@ def _decisions() -> int:
     return 0
 
 
+def program_argv() -> list[str]:
+    """How to start this same Sameish from another terminal."""
+    import os
+    import shutil
+    from pathlib import Path
+
+    script = Path(sys.argv[0]) if sys.argv and sys.argv[0] else None
+    if script is not None and script.name == "sameish" and script.is_file():
+        # A virtualenv's bin (`uv run` puts it on PATH) isn't on a new terminal's PATH.
+        in_venv = sys.prefix != sys.base_prefix
+        on_path = shutil.which("sameish")
+        if not in_venv and on_path and Path(on_path).resolve() == script.resolve():
+            return ["sameish"]
+        return [os.path.abspath(script)]
+    return [sys.executable, "-m", "sameish"]
+
+
+def terminal_command(left: str, right: str, allow_removals: bool, refresh_metadata: bool) -> str:
+    """The `sameish apply` command line that rebuilds and applies the same plan: same machines,
+    same saved decisions (and the same state directory, when it isn't the default)."""
+    import os
+    import shlex
+
+    def spec(s: str) -> str:
+        return os.path.abspath(s) if s != "local" and os.path.isfile(s) else s
+
+    argv = [*program_argv(), "apply", *([spec(right)] if left == "local" else [spec(left), spec(right)])]
+    if allow_removals:
+        argv.append("--allow-removals")
+    if refresh_metadata:
+        argv.append("--refresh-metadata")
+    env = os.environ.get("XDG_STATE_HOME")
+    return (f"XDG_STATE_HOME={shlex.quote(env)} " if env else "") + shlex.join(argv)
+
+
 def _machine_for(spec: str):
     from pathlib import Path
 
@@ -404,7 +439,7 @@ def _plan_or_apply(args) -> int:
     after_apply(outcomes, store, plan)
     ok = sum(1 for o in outcomes if o.ok)
     failed = [o for o in outcomes if not o.ok]
-    print(f"\n{ok} done, {len(failed)} failed." + (" Run `sameish compare` to see where things stand." if outcomes else ""))
+    print(f"\n{ok} done, {len(failed)} failed." + (" If sameish ui is open, click “I've run it: check again” there; otherwise run `sameish compare` to see where things stand." if outcomes else ""))
     return 1 if failed else 0
 
 

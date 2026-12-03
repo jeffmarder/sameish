@@ -45,8 +45,12 @@ def _fp(*parts: Any) -> str:
 class App:
     """Session state shared by request handlers."""
 
-    def __init__(self, left_spec: str, right_spec: str, loader, machines=None, refresh_metadata: bool = False) -> None:
+    def __init__(self, left_spec: str, right_spec: str, loader, machines=None, refresh_metadata: bool = False,
+                 terminal: bool = False) -> None:
         self.specs = (left_spec, right_spec)
+        # True for real machines: plans that run commands are applied with `sameish apply` in a
+        # terminal of their own, not in the one running the server. The demo applies in place.
+        self.terminal = terminal
         self.loader = loader
         self.machines = machines or {"left": None, "right": None}
         self.refresh_metadata = refresh_metadata
@@ -240,7 +244,21 @@ class App:
                 out["installs"][side] = command_preview(Op("", side, "package-install", "", privileged=True,
                                                            params={"family": fam, "names": names}))
         out["ready"] = sum(1 for d in out["ops"] if d["ready"])
+        out["terminal"] = self._terminal_info(plan, allow_removals)
         return out
+
+    def _terminal_info(self, plan, allow_removals: bool) -> dict[str, Any] | None:
+        """The terminal command, when this plan runs commands that should get their own terminal."""
+        from ..apply import needs_terminal
+        from ..cli import terminal_command
+
+        if not self.terminal:
+            return None
+        kinds = sorted({o.kind for o in plan.ops if o.status == "ready" and (allow_removals or not o.destructive)
+                        and needs_terminal(o)})
+        if not kinds:
+            return None
+        return {"command": terminal_command(*self.specs, allow_removals, self.refresh_metadata), "kinds": kinds}
 
     def start_apply(self, allow_removals: bool) -> dict[str, Any]:
         from ..apply import apply_plan
@@ -251,6 +269,9 @@ class App:
             plan = getattr(self, "last_plan", None)
             if plan is None:
                 raise ValueError("review the plan first")
+            info = self._terminal_info(plan, allow_removals)
+            if info:
+                raise ValueError(f"this plan runs commands that ask questions: run it in a terminal: {info['command']}")
             job = {"state": "running", "log": [], "done": 0, "failed": 0, "error": None}
             self.job = job
 
@@ -658,7 +679,7 @@ def serve(left: str, right: str | None, open_browser: bool = True, port: int = 0
     left, right = ("local", left) if right is None else (left, right)
     print("sameish: comparing machines (this can take a minute)...", file=sys.stderr)
     try:
-        app = App(left, right, _load_side, _machines_or_none(left, right), refresh_metadata)
+        app = App(left, right, _load_side, _machines_or_none(left, right), refresh_metadata, terminal=True)
     except (InventoryError, TransportError, OSError, ValueError) as exc:
         print(f"sameish: {exc}", file=sys.stderr)
         return 1

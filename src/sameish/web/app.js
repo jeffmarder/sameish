@@ -1051,14 +1051,16 @@ function renderPlan() {
     return;
   }
   const p = S.plan;
-  head.append(
+  head.append(...[
     h("label", {}, h("input", { type: "checkbox", checked: !!S.allowRemovals,
       onchange: (e) => { S.allowRemovals = e.target.checked; openPlan(); } }), "Include removals"),
     h("button", { onclick: openPlan }, "Check again"),
+    p && p.terminal ? null :  // applied in another terminal: see terminalCard
     h("button", { class: "primary", disabled: !p || !!p.error || !p.ready, onclick: confirmApply },
-      p && p.ready ? `Apply ${p.ready} operation${p.ready === 1 ? "" : "s"}…` : "Apply"));
+      p && p.ready ? `Apply ${p.ready} operation${p.ready === 1 ? "" : "s"}…` : "Apply")].filter(Boolean));
   const parts = [head, h("p", { class: "statement" },
-    "Everything your “Use …” decisions would change, checked against each machine just now. Nothing has been changed yet.")];
+    "Everything your “Use …” decisions would change, checked against each machine just now. Nothing has been changed yet."),
+    p && p.terminal ? terminalCard(p) : null];
   if (!p) parts.push(h("div", { class: "spinner" }, "Checking the plan against both machines…"));
   else if (p.error) parts.push(h("div", { class: "errors" }, p.error));
   else if (!p.ops.length) parts.push(h("div", { class: "empty" }, "Nothing planned yet. Choose “Use …”, “Install …” or a key's value on items to plan changes."));
@@ -1078,6 +1080,30 @@ function renderPlan() {
     if (p.notes.length) parts.push(h("ul", { class: "evidence" }, p.notes.map((n) => h("li", {}, n))));
   }
   pane.replaceChildren(...parts.filter(Boolean));
+}
+
+// Plans that run commands (package managers, sudo, flatpak…) are applied in a terminal of their
+// own, so prompts and output don't mix with the terminal running the server.
+function terminalCard(p) {
+  const cmd = p.terminal.command;
+  const code = h("code", { class: "termcmd" }, cmd);
+  const copy = h("button", { onclick: async () => {
+    try { await navigator.clipboard.writeText(cmd); toast("Command copied"); }
+    catch { getSelection().selectAllChildren(code); toast("Selected: copy it with Ctrl+C"); }
+  } }, "Copy");
+  const done = h("button", { class: "primary", onclick: async () => {
+    done.disabled = true; done.textContent = "Inspecting…";
+    try { S.session = await api("/api/refresh", {}); S.details.clear(); render(); toast("Both machines inspected again"); openPlan(); }
+    catch (e) { toast(e.message, true); done.disabled = false; done.textContent = "I've run it: check again"; }
+  } }, "I've run it: check again");
+  return h("div", { class: "banner terminal-apply" },
+    h("div", {}, h("b", {}, `Apply ${p.ready} operation${p.ready === 1 ? "" : "s"} in another terminal`),
+      " — this plan runs commands that ask questions (sudo, the package manager). ",
+      "Open a new terminal and run:"),
+    h("div", { class: "termrow" }, code, copy),
+    h("div", { class: "sub" }, "It checks the plan again from your saved decisions, shows it, and asks before changing anything. ",
+      "Leave this window open; come back when it's finished."),
+    h("div", { class: "row-actions" }, done));
 }
 
 function opRow(o) {

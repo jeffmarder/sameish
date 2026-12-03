@@ -457,3 +457,18 @@ def test_portage_state_probe_names_cant_walk_out_of_the_package_database(tmp_pat
     (tmp_path / "var/db/pkg/app-misc/screen-5.0").mkdir(parents=True)
     (tmp_path / "etc").mkdir()
     assert world_state(tmp_path, ["../../etc", "app-misc/../../etc", "app-misc/screen/..", "/etc/x", 5]) == {}
+
+
+def test_terminal_command_quotes_hostile_paths(tmp_path, monkeypatch):
+    """The UI shows a command for the user to paste into a shell: a snapshot file name can't
+    smuggle shell syntax into it."""
+    import shlex
+
+    from sameish import cli
+
+    monkeypatch.setattr(cli, "program_argv", lambda: ["sameish"])
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    evil = tmp_path / "x; rm -rf ~ $(id) `id`.sameish"
+    evil.write_text("x")
+    cmd = cli.terminal_command("local", str(evil), False, False)
+    assert shlex.split(cmd) == ["sameish", "apply", str(evil)]

@@ -490,3 +490,88 @@ def test_package_commands_refuse_a_distribution_they_dont_know():
             params = {"names": ["fzf"], "reason": "explicit"} | ({"family": family} if family else {})
             with pytest.raises(ApplyError):
                 _command(Op("", "right", kind, "", privileged=True, params=params), None)
+
+
+# --- applying in a terminal of its own -------------------------------------------------------
+
+
+def _demo(tmp_path, monkeypatch, terminal):
+    from sameish.web.server import demo_app
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    app = demo_app(tmp_path / "demo")
+    app.terminal = terminal
+    return app
+
+
+def test_plans_that_run_commands_are_applied_in_a_terminal(tmp_path, monkeypatch):
+    import pytest
+
+    app = _demo(tmp_path, monkeypatch, terminal=True)
+    app.decide({"action": "use", "source": "left", "items": [{"key": "home:~/.config/htop"}]})
+    plan = app.plan()
+    assert plan["ready"] == 1 and plan["terminal"] is None  # a file write: applied in the browser
+    app.decide({"action": "use", "source": "left", "items": [{"key": "package:fd"}]})
+    plan = app.plan()
+    assert plan["terminal"]["kinds"] == ["package-install"]
+    assert plan["terminal"]["command"].split()[-3:] == ["apply", "laptop", "desktop"]
+    with pytest.raises(ValueError, match="run it in a terminal"):
+        app.start_apply(False)
+    # Removals change the command; a removal that isn't included doesn't need a terminal.
+    assert "--allow-removals" in app.plan(allow_removals=True)["terminal"]["command"]
+
+
+def test_the_demo_still_applies_commands_in_the_browser(tmp_path, monkeypatch):
+    app = _demo(tmp_path, monkeypatch, terminal=False)
+    app.decide({"action": "use", "source": "left", "items": [{"key": "package:fd"}]})
+    assert app.plan()["terminal"] is None
+
+
+def test_terminal_command(tmp_path, monkeypatch):
+    import shlex
+
+    from sameish import cli
+
+    monkeypatch.setattr(cli, "program_argv", lambda: ["sameish"])
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    snap = tmp_path / "arch.sameish"
+    snap.write_text("x")
+    monkeypatch.chdir(tmp_path)
+    assert cli.terminal_command("local", "arch.sameish", False, False) == f"sameish apply {snap}"
+    assert cli.terminal_command("laptop", "desktop", True, True) == \
+        "sameish apply laptop desktop --allow-removals --refresh-metadata"
+    monkeypatch.setenv("XDG_STATE_HOME", "/tmp/my state")
+    assert cli.terminal_command("local", "desktop", False, False) == \
+        f"XDG_STATE_HOME={shlex.quote('/tmp/my state')} sameish apply desktop"
+
+
+def test_program_argv(monkeypatch, tmp_path):
+    import sys
+
+    from sameish import cli
+
+    monkeypatch.setattr(sys, "argv", ["/x/sameish/__main__.py"])
+    assert cli.program_argv() == [sys.executable, "-m", "sameish"]
+    script = tmp_path / "sameish"
+    script.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(sys, "argv", [str(script)])
+    monkeypatch.setenv("PATH", "/nonexistent")
+    assert cli.program_argv() == [str(script)]
+
+
+def test_program_argv_from_a_virtualenv_is_a_full_path(monkeypatch, tmp_path):
+    import sys
+
+    from sameish import cli
+
+    script = tmp_path / "bin" / "sameish"
+    script.parent.mkdir()
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o755)
+    monkeypatch.setattr(sys, "argv", [str(script)])
+    monkeypatch.setenv("PATH", str(script.parent))  # as `uv run` sets it
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(sys, "base_prefix", "/usr")
+    assert cli.program_argv() == [str(script)]
+    monkeypatch.setattr(sys, "base_prefix", str(tmp_path))  # not a virtualenv: on PATH for good
+    assert cli.program_argv() == ["sameish"]

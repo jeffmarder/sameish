@@ -158,6 +158,15 @@ def _command(op: Op, machine: Machine) -> list[str]:
     raise ApplyError(f"no command for {op.kind}")
 
 
+# Operations Sameish carries out itself. Every other kind runs a command (a package manager,
+# sudo, flatpak, systemctl, stow) that may ask questions, so it wants a terminal of its own.
+IN_PROCESS_KINDS = frozenset({"file-write", "file-delete", "keys-patch", "stow-exit", "dconf-write", "dconf-reset"})
+
+
+def needs_terminal(op: Op) -> bool:
+    return op.kind not in IN_PROCESS_KINDS
+
+
 def command_preview(op: Op) -> str:
     """Human-readable command, without machine-specific paths."""
     class _Fake:
