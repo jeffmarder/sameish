@@ -236,6 +236,9 @@ def probe(requests: list[dict[str, Any]], home: Path, root: Path = Path("/"),
             from .providers.portage import world_state
             names = req.get("names")
             out.append(world_state(root, names if isinstance(names, list) else []))
+        elif kind == "depclean-pretend":
+            from .portagerepo import depclean_pretend
+            out.append(depclean_pretend(runner, req.get("names")))
         elif kind == "emerge-pretend":
             from .portagerepo import emerge_pretend
             out.append(emerge_pretend(root, runner, req.get("names"), req.get("accept") or [], req.get("arch")))

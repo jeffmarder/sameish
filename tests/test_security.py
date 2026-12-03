@@ -516,3 +516,26 @@ def test_a_strange_emerge_dry_run_answer_never_makes_an_install_ready():
         plan = plan_with_testing(box)
         assert {o.status for o in plan.ops} == {"blocked"}, answer
         assert all(len(o.reason) <= 400 for o in plan.ops)  # bounded, prefix included
+
+
+def test_depclean_dry_run_names_cant_become_options():
+    from test_portage import depclean_runner
+
+    from sameish.portagerepo import depclean_pretend
+
+    for names in (["--unmerge"], ["a/b; rm -rf ~"], "a/b", ["a/b"] * 101, [7]):
+        r = depclean_runner("")
+        assert depclean_pretend(r, names)["error"] == "invalid package names"
+        assert r.calls == []
+
+
+def test_a_strange_depclean_answer_never_makes_a_removal_ready():
+    from test_portage import Live, gentoo_plan, item
+
+    for answer in ({"problems": ["x"], "error": None}, {"error": None}, "ok", {"problems": {}, "error": "x" * 5000}):
+        box = Live()
+        box.pretend = answer if answer else None
+        plan = gentoo_plan([item("package:app-misc/screen", "only-right", right={"chosen": "app-misc/screen"})],
+                           ("app-misc/screen", ["world"]), gentoo=box)
+        assert plan.ops[0].status == "blocked", answer
+        assert len(plan.ops[0].reason) <= 300

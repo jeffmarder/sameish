@@ -469,3 +469,60 @@ def emerge_pretend(root: Path, runner, names: list[Any], accept: list[Any], arch
                 problems.update({n: f"emerge won't install these together: {_summary(text)}" for n in todo})
             break
     return {"problems": problems, "error": None}
+
+
+# Formats from Portage's _emerge/actions.py (depclean's verbose "pulled in by" list) and
+# _emerge/unmerge.py ("All selected packages: =CPV ..."); checked in its source.
+_PULLED_IN = re.compile(r"^  (\S+) pulled in by:\s*$")
+_REQUIRED_BY = re.compile(r"^    (\S+) requires ")
+_SELECTED = re.compile(r"^All selected packages: (.*)$")
+
+
+def depclean_pretend(runner, names: list[Any]) -> dict[str, Any]:
+    """Ask emerge, without changing anything, whether `emerge --depclean -- names` would remove
+    them: depclean keeps a package that something installed still needs, and says nothing about
+    it unless asked (--verbose). {"problems": {name: why}, "error": str|None}."""
+    from .machine import SAFE_ATOM
+    from .providers.portage import atom_name
+
+    if not isinstance(names, list) or len(names) > PRETEND_MAX \
+            or not all(isinstance(n, str) and SAFE_ATOM.match(n) for n in names):
+        return {"problems": {}, "error": "invalid package names"}
+    names = sorted(set(names))
+    if not names:
+        return {"problems": {}, "error": None}
+    if runner.which("emerge") is None:
+        return {"problems": {}, "error": "emerge isn't installed"}
+    r = runner.run(["emerge", "--pretend", "--depclean", "--verbose", "--color=n", "--nospinner", "--", *names])
+    if r.returncode is None:
+        return {"problems": {}, "error": f"couldn't run emerge: {r.error or 'unknown error'}"}
+    text = _CONTROL.sub("", (r.stdout or "") + "\n" + (r.stderr or ""))
+    if r.returncode != 0:
+        return {"problems": {}, "error": f"emerge --depclean refused: {_summary(text)}"}
+    kept: dict[str, list[str]] = {}
+    selected: set[str] = set()
+    current = None
+    for line in text.splitlines():
+        if m := _PULLED_IN.match(line):
+            current = atom_name("=" + m.group(1))
+            if current:
+                kept.setdefault(current, [])
+        elif current and (m := _REQUIRED_BY.match(line)):
+            parent = atom_name("=" + m.group(1)) or m.group(1)
+            if parent not in kept[current]:
+                kept[current].append(parent)
+        elif m := _SELECTED.match(line.strip()):
+            selected |= {n for x in m.group(1).split() if (n := atom_name(x))}
+            current = None
+        elif not line.strip():
+            current = None
+    problems: dict[str, str] = {}
+    for n in names:
+        if n in kept:
+            who = kept[n]
+            more = f" and {len(who) - 5} more" if len(who) > 5 else ""
+            problems[n] = (f"emerge would keep {n}: " + (f"needed by {', '.join(who[:5])}{more}" if who
+                           else "something installed still needs it"))
+        elif n not in selected:
+            problems[n] = f"emerge wouldn't remove {n}: {_summary(text)}"
+    return {"problems": problems, "error": None}

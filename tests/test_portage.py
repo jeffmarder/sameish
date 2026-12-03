@@ -178,8 +178,9 @@ class Live:  # a live machine that answers what emerge left behind
         self.state, self.ran = state or {}, []
 
     def probe(self, requests, refresh_metadata=False):
-        if requests[0]["kind"] == "emerge-pretend":
-            return [{"problems": {}, "error": None}]
+        if requests[0]["kind"] in ("emerge-pretend", "depclean-pretend"):
+            self.asked = [*getattr(self, "asked", []), requests[0]]
+            return [getattr(self, "pretend", None) or {"problems": {}, "error": None}]
         return [self.state]
 
     def run_interactive(self, argv, privileged):
@@ -187,12 +188,13 @@ class Live:  # a live machine that answers what emerge left behind
         return 0
 
 
-def gentoo_plan(items, *resources):
+def gentoo_plan(items, *resources, gentoo=None):
     from sameish.compare import compare
     from sameish.plan import build_plan
 
     left, right = gentoo_pair(*resources)
-    return build_plan(compare(left, right), items, {}, {"left": left, "right": right}, {"left": Live(), "right": Live()})
+    return build_plan(compare(left, right), items, {}, {"left": left, "right": right},
+                      {"left": Live(), "right": gentoo or Live()})
 
 
 def item(key, state, left=None, right=None, **detail):
@@ -302,3 +304,69 @@ def test_packages_chosen_on_both_match_without_their_gentoo_category():
         assert lookup.package("media-gfx/gimp", "install", {"media-gfx/gimp": 1}, {})["status"] == "same"
     # Two Gentoo machines (or two others) compare full names, as before.
     assert compare(gentoo, inv("gentoo", ["app-graphics/gimp"], ["app-graphics/gimp"], key="g2")).packages_both == 0
+
+
+PULLED_IN = """Calculating dependencies ... done!
+  app-misc/screen-5.0.1 pulled in by:
+    app-admin/needrestart-3.11 requires app-misc/screen
+    kde-apps/yakuake-26.08.3 requires app-misc/screen, >=app-misc/screen-5
+
+>>> No packages selected for removal by depclean
+"""
+SELECTED = """Calculating dependencies ... done!
+>>> These are the packages that would be unmerged:
+
+ x11-misc/ydotool
+    selected: 1.0.4-r4
+
+All selected packages: =x11-misc/ydotool-1.0.4-r4 =app-misc/tmux-3.5a
+
+Number to remove:     2
+"""
+
+
+def depclean_runner(stdout, rc=0, tools=("emerge",)):
+    from sameish.runner import CommandResult
+
+    class R:
+        def __init__(self):
+            self.calls = []
+
+        def which(self, name):
+            return f"/usr/bin/{name}" if name in tools else None
+
+        def run(self, argv):
+            self.calls.append(list(argv))
+            return CommandResult(tuple(argv), rc, stdout, "")
+    return R()
+
+
+def test_depclean_dry_run_says_what_emerge_would_keep():
+    from sameish.portagerepo import depclean_pretend
+
+    r = depclean_runner(PULLED_IN)
+    res = depclean_pretend(r, ["app-misc/screen"])
+    assert res == {"problems": {"app-misc/screen": "emerge would keep app-misc/screen: needed by "
+                                                   "app-admin/needrestart, kde-apps/yakuake"}, "error": None}
+    assert r.calls == [["emerge", "--pretend", "--depclean", "--verbose", "--color=n", "--nospinner", "--",
+                        "app-misc/screen"]]
+    res = depclean_pretend(depclean_runner(SELECTED), ["x11-misc/ydotool", "app-misc/tmux", "app-misc/gone"])
+    assert list(res["problems"]) == ["app-misc/gone"]  # neither kept nor removed: not confirmed
+    assert depclean_pretend(depclean_runner("", rc=1), ["a/b"])["error"].startswith("emerge --depclean refused")
+    assert depclean_pretend(depclean_runner("", tools=()), ["a/b"])["error"] == "emerge isn't installed"
+
+
+def test_a_removal_emerge_would_keep_is_blocked_before_apply():
+    box = Live()
+    box.pretend = {"problems": {"app-misc/screen": "emerge would keep app-misc/screen: needed by kde-apps/yakuake"},
+                   "error": None}
+    plan = gentoo_plan([item("package:app-misc/screen", "only-right", right={"chosen": "app-misc/screen"})],
+                       ("app-misc/screen", ["world"]), gentoo=box)
+    (op,) = plan.ops
+    assert box.asked == [{"kind": "depclean-pretend", "names": ["app-misc/screen"]}]
+    assert op.status == "blocked" and op.reason.endswith("needed by kde-apps/yakuake")
+    box = Live()
+    box.pretend = {"error": "emerge isn't installed"}
+    plan = gentoo_plan([item("package:app-misc/screen", "only-right", right={"chosen": "app-misc/screen"})],
+                       ("app-misc/screen", ["world"]), gentoo=box)
+    assert plan.ops[0].status == "blocked"

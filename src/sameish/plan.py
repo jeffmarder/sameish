@@ -145,6 +145,7 @@ def build_plan(cmp, items: list[Item], decisions: dict[str, dict[str, Any]], inv
     _gentoo_package_changes(plan, inv)
     _probe_keywords(plan, machines)
     _gentoo_pretend(plan, machines)
+    _gentoo_depclean_check(plan, machines)
     _probe_units_and_stow(plan, machines)
     _probe_flatpak(plan, machines, refresh_metadata)
     _probe_unstow(plan, machines)
@@ -329,6 +330,29 @@ def _gentoo_pretend(plan: Plan, machines) -> None:
             elif why:
                 o.status, o.reason = "blocked", "; ".join(why)
     _link_keywords(plan)
+
+
+def _gentoo_depclean_check(plan: Plan, machines) -> None:
+    """Ask emerge on each Gentoo machine whether it would remove the ready packages: depclean
+    keeps one that something installed still needs (and exits successfully). Such a removal is
+    blocked with what needs it; one that couldn't be checked is never ready."""
+    for side in ("left", "right"):
+        removals = [o for o in plan.ops if o.target == side and o.kind == "package-remove" and o.status == "ready"
+                    and o.params.get("family") == "gentoo"]
+        if not removals:
+            continue
+        names = sorted({n for o in removals for n in o.params.get("names", [])})
+        try:
+            (res,) = machines[side].probe([{"kind": "depclean-pretend", "names": names}])
+        except Exception as exc:  # the machine couldn't answer
+            res = {"error": f"couldn't ask emerge: {exc}"}
+        res = res if isinstance(res, dict) else {"error": "unexpected answer from emerge's check"}
+        problems = res.get("problems")
+        for o in removals:
+            if res.get("error") or not isinstance(problems, dict):
+                o.status, o.reason = "blocked", peer_text(res.get("error") or "unexpected answer")
+            elif why := [peer_text(problems[n], 700) for n in o.params.get("names", []) if n in problems]:
+                o.status, o.reason = "blocked", "; ".join(why)
 
 
 def _resolve_packages(plan: Plan, pkg_requests, inv, machines, refresh: bool, equivalences=None) -> None:
